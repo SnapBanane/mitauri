@@ -939,7 +939,7 @@ def test_groq_hears_and_its_key_leaves_the_environment(tmp_path, monkeypatch):
     assert "MITAURI_GROQ_API_KEY" not in os.environ
     assert speech.transcribe(b"\0\0" * 100) == ("hallo", "de")
     assert seen["auth"] == "Bearer key-value"
-    assert b'name="language"' in seen["body"] and b"RIFF" in seen["body"]
+    assert b'name="language"' in seen["body"] and b"fLaC" in seen["body"] and b'filename="speech.flac"' in seen["body"]
 
 
 def test_silence_never_goes_to_groq(tmp_path, monkeypatch):

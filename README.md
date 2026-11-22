@@ -373,7 +373,29 @@ Whisper for clips under two seconds, and Piper for the voice. All run locally an
 start, about 1.1 GB in all, and recognition needs about 2 GB of memory. If it hears worse than before, set
 `MITAURI_SPEECH_ENGINE=whisper`, which is slower. The server log's `Voice timing` lines show how long
 each reply took. If Claude goes to a tool without saying anything, Mitauri says "Moment." right then. Your
-words still go to Claude as text. Voice mode doesn't run over the lock screen.
+words still go to Claude as text. Voice mode doesn't run over the lock screen. Recordings go to Groq as FLAC,
+which is lossless and about 40 % smaller than WAV.
+
+### The voice
+
+German replies use a Kokoro voice, which sounds much more natural than Piper. It costs more: on 4 x86 cores a
+typical sentence takes 1.2 to 1.8 s where Piper takes 0.2 s, and it needs about 430 MB of memory. Replies are spoken
+sentence by sentence while Claude writes, and Kokoro is faster than real time, so only the first sentence waits.
+Piper takes over by itself when the Kokoro files are missing, when Kokoro fails, or when a sentence took longer
+than it lasts, and then for 5 minutes. English always uses Piper. The trace shows which engine spoke each sentence.
+
+The voice files aren't downloaded: make them once on a laptop with `scripts/export-kokoro.py`, which explains how,
+and copy them to `voices/kokoro/` in the data folder. Settings in `secrets.env`:
+
+```bash
+MITAURI_TTS_ENGINE=piper        # back to Piper for everything
+MITAURI_KOKORO_VOICE=thorsten   # or martin
+MITAURI_KOKORO_SPEED=1.0
+MITAURI_KOKORO_THREADS=4
+```
+
+Thorsten is Thorsten-Voice/Kokoro, trained on the CC0 Thorsten-Voice recordings. The weights of both voices are
+Apache-2.0. The German front end (misaki with espeak-ng) is the one they were trained with, and espeak-ng is GPL-3.
 
 ## Update the phone app
 

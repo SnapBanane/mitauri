@@ -1,5 +1,8 @@
 """Speech recognition and voices. The voices always run locally.
 
+German replies are spoken by Kokoro (see kokoro.py), and Piper takes over whenever Kokoro is missing, fails or is
+slower than real time. English always uses Piper. MITAURI_TTS_ENGINE=piper goes back to Piper for everything.
+
 With MITAURI_GROQ_API_KEY set, Groq hears instead, which means recordings leave this machine. Only the part of a
 clip with speech in it is sent. Local recognition takes over whenever Groq fails, and stays unloaded until then to
 free its memory for the voices.
@@ -25,7 +28,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from . import trace
+from . import kokoro, trace
 
 VOICE_ROOT = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 VOICES = {
@@ -45,6 +48,9 @@ GROQ_REST_SECONDS = 60  # after a failure, so an outage doesn't add the timeout 
 PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v3"
 SHORT_CLIP_SECONDS = 2.0  # counts the bit of silence the filter keeps around the words
 WHISPER_THREADS = int(os.environ.get("MITAURI_WHISPER_THREADS", min(8, os.cpu_count() or 4)))
+KOKORO_THREADS = int(os.environ.get("MITAURI_KOKORO_THREADS", min(4, os.cpu_count() or 4)))
+KOKORO_SLOW_RTF = 1.0  # slower than real time means the CPU is busy with something else, and the phone would wait
+KOKORO_REST_SECONDS = 300
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +59,41 @@ def speech_engine() -> str:
     """Which engine hears: the one named in the settings, or Groq if there's a key, or Parakeet."""
     chosen = os.environ.get("MITAURI_SPEECH_ENGINE")
     return chosen or ("groq" if os.environ.get("MITAURI_GROQ_API_KEY") else "parakeet")
+
+
+def tts_engine() -> str:
+    return "piper" if os.environ.get("MITAURI_TTS_ENGINE") == "piper" else "kokoro"
+
+
+def kokoro_voice() -> str:
+    return os.environ.get("MITAURI_KOKORO_VOICE", "thorsten")
+
+
+def kokoro_speed() -> float:
+    return float(os.environ.get("MITAURI_KOKORO_SPEED", "1.0"))
+
+
+def float_wav(audio: np.ndarray, rate: int) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(rate)
+        output.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+    return buffer.getvalue()
+
+
+def flac_bytes(audio: np.ndarray) -> bytes:
+    """Lossless, so Groq hears exactly the same, at about 60 % of a WAV's size for the slower home upload."""
+    import av
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="flac") as file:
+        stream = file.add_stream("flac", rate=SAMPLE_RATE, layout="mono")
+        frame = av.AudioFrame.from_ndarray((np.clip(audio, -1, 1) * 32767).astype(np.int16).reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = SAMPLE_RATE
+        for packet in [*stream.encode(frame), *stream.encode(None)]:
+            file.mux(packet)
+    return buffer.getvalue()
 
 
 def voice_files(language: str) -> tuple[str, str]:
@@ -105,6 +146,9 @@ class Speech:
         self._whisper = None
         self._detector = None
         self._voices = {}
+        self._kokoro: kokoro.KokoroVoice | None = None
+        self._kokoro_failed = tts_engine() != "kokoro"
+        self._kokoro_rests_until = 0.0
 
     def preload(self) -> None:
         """Loads in the background, so the first request doesn't wait for it."""
@@ -124,7 +168,7 @@ class Speech:
                     self._load_detector()
             for language in VOICES:
                 self.synthesize(WAITING[language], language)  # also has it ready in the cache
-            log.info("Speech models ready: %s and %s", self._engine.capitalize(), ", ".join(voice_files(language)[1] for language in VOICES))
+            log.info("Speech models ready: %s and %s", self._engine.capitalize(), ", ".join(self.voice_names()))
         except Exception:
             log.exception("Couldn't load the speech models; will retry on first use")
 
@@ -137,11 +181,17 @@ class Speech:
                 language = self._detect_language(audio)
             return self._recognise(audio, language), language
 
-    def _groq_once(self, wav: bytes, language: str) -> str:
+    def voice_names(self) -> list[str]:
+        names = [voice_files(language)[1] for language in VOICES]
+        if self._kokoro is not None:
+            names[0] = f"Kokoro {kokoro_voice()} (Piper {names[0]} if needed)"
+        return names
+
+    def _groq_once(self, audio: tuple[str, bytes, str], language: str) -> str:
         response = self._groq_client.post(
             GROQ_URL,
             headers={"Authorization": f"Bearer {self._groq_key}"},
-            files={"file": ("speech.wav", wav, "audio/wav")},
+            files={"file": audio},
             data={"model": GROQ_MODEL, "language": language, "response_format": "json", "temperature": "0"},
         )
         response.raise_for_status()
@@ -151,9 +201,13 @@ class Speech:
         """Returns the text, or None if local recognition has to do it."""
         if time.monotonic() < self._groq_rests_until:
             return None
-        wav = wav_bytes(speech)
+        try:
+            upload = ("speech.flac", flac_bytes(speech), "audio/flac")
+        except Exception:
+            log.exception("Couldn't make FLAC, so Groq gets WAV")
+            upload = ("speech.wav", wav_bytes(speech), "audio/wav")
         deadline = time.monotonic() + GROQ_TIMEOUT_SECONDS
-        running = {self._groq_pool.submit(self._groq_once, wav, language)}
+        running = {self._groq_pool.submit(self._groq_once, upload, language)}
         second_try = False
         failure: Exception | None = None
         while running and failure is None:
@@ -170,7 +224,7 @@ class Speech:
             if not done:
                 if not second_try:
                     second_try = True
-                    running.add(self._groq_pool.submit(self._groq_once, wav, language))
+                    running.add(self._groq_pool.submit(self._groq_once, upload, language))
                 else:
                     failure = TimeoutError()
         self._groq_rests_until = time.monotonic() + GROQ_REST_SECONDS
@@ -211,26 +265,68 @@ class Speech:
 
     def synthesize(self, text: str, language: str) -> bytes:
         """Returns WAV audio, using the English voice for languages without their own."""
-        with trace.stage("tts", engine="piper", fallback=False, chars=len(text)) as info:
+        with trace.stage("tts", chars=len(text)) as info:
             return self._synthesize(text, language, info)
 
     def _synthesize(self, text: str, language: str, info: dict) -> bytes:
-        buffer = io.BytesIO()
-        key = (language, text)
         with self._speaking:
+            voice = self._kokoro_for(language)
+            wanted = language == "de" and tts_engine() == "kokoro"
+            info.update(engine="kokoro" if voice else "piper", fallback=wanted and voice is None)
+            if info["fallback"]:
+                info["reason"] = "unavailable" if self._kokoro_failed else "resting"
+            key = (info["engine"], language, text)
             if key in self._voice_cache:
                 self._voice_cache.move_to_end(key)
                 info["cached"] = True
                 return self._voice_cache[key]
-            voice = self._load_voice(language if language in VOICES else "en")
-            with wave.open(buffer, "wb") as output:
-                voice.synthesize_wav(text, output)
-            audio = buffer.getvalue()
+            audio = self._speak_kokoro(voice, text, info) if voice else None
+            if audio is None:
+                audio = self._speak_piper(text, language)
             if len(text) <= VOICE_CACHE_MAX_CHARS:
-                self._voice_cache[key] = audio
+                self._voice_cache[(info["engine"], language, text)] = audio  # Piper's, if Kokoro just failed
                 if len(self._voice_cache) > VOICE_CACHE_SIZE:
                     self._voice_cache.popitem(last=False)
         return audio
+
+    def _kokoro_for(self, language: str) -> kokoro.KokoroVoice | None:
+        """The Kokoro voice if it should speak now: German, set up, and not resting after an error or slow sentence."""
+        if language != "de" or self._kokoro_failed or time.monotonic() < self._kokoro_rests_until:
+            return None
+        if self._kokoro is None:
+            try:
+                self._kokoro = kokoro.KokoroVoice(self._voice_dir / "kokoro", kokoro_voice(), KOKORO_THREADS)
+            except Exception:
+                self._kokoro_failed = True  # until the next start, so a missing model doesn't cost every sentence
+                log.exception("Couldn't load the Kokoro voice, so Piper speaks German")
+                return None
+        return self._kokoro
+
+    def _speak_kokoro(self, voice: kokoro.KokoroVoice, text: str, info: dict) -> bytes | None:
+        started = time.perf_counter()
+        try:
+            audio = voice.synthesize(text, kokoro_speed())
+        except Exception:
+            self._kokoro_rests_until = time.monotonic() + KOKORO_REST_SECONDS
+            log.exception("Kokoro failed, so Piper speaks for the next %s s", KOKORO_REST_SECONDS)
+            info.update(engine="piper", fallback=True, reason="error")
+            return None
+        seconds = len(audio) / kokoro.SAMPLE_RATE
+        rtf = (time.perf_counter() - started) / seconds if seconds else 0.0
+        info["rtf"] = round(rtf, 2)
+        if rtf > KOKORO_SLOW_RTF:
+            # This sentence is done already, so it's used; the next ones would keep the phone waiting.
+            self._kokoro_rests_until = time.monotonic() + KOKORO_REST_SECONDS
+            log.warning("Kokoro was slower than real time (%.2f), so Piper speaks for the next %s s", rtf, KOKORO_REST_SECONDS)
+            info["slow"] = True
+        return float_wav(audio, kokoro.SAMPLE_RATE)
+
+    def _speak_piper(self, text: str, language: str) -> bytes:
+        buffer = io.BytesIO()
+        voice = self._load_voice(language if language in VOICES else "en")
+        with wave.open(buffer, "wb") as output:
+            voice.synthesize_wav(text, output)
+        return buffer.getvalue()
 
     def _load_parakeet(self):
         if self._parakeet is None and not self._parakeet_failed:
