@@ -1,7 +1,7 @@
 """Speech recognition and voices. The voices always run locally.
 
-German replies are spoken by Kokoro (see kokoro.py), and Piper takes over whenever Kokoro is missing, fails or is
-slower than real time. English always uses Piper. MITAURI_TTS_ENGINE=piper goes back to Piper for everything.
+Piper speaks. With MITAURI_TTS_ENGINE=kokoro, German replies use Kokoro (see kokoro.py) instead, and Piper takes
+over whenever Kokoro is missing, fails or is slower than real time. English always uses Piper.
 
 With MITAURI_GROQ_API_KEY set, Groq hears instead, which means recordings leave this machine. Only the part of a
 clip with speech in it is sent. Local recognition takes over whenever Groq fails, and stays unloaded until then to
@@ -62,7 +62,8 @@ def speech_engine() -> str:
 
 
 def tts_engine() -> str:
-    return "piper" if os.environ.get("MITAURI_TTS_ENGINE") == "piper" else "kokoro"
+    # Piper by default: Kokoro sounds better but took 1.8 s for a typical sentence on 4 cores, where Piper takes 0.2.
+    return "kokoro" if os.environ.get("MITAURI_TTS_ENGINE") == "kokoro" else "piper"
 
 
 def kokoro_voice() -> str:

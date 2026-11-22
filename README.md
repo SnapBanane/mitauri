@@ -378,17 +378,17 @@ which is lossless and about 40 % smaller than WAV.
 
 ### The voice
 
-German replies use a Kokoro voice, which sounds much more natural than Piper. It costs more: on 4 x86 cores a
-typical sentence takes 1.2 to 1.8 s where Piper takes 0.2 s, and it needs about 430 MB of memory. Replies are spoken
-sentence by sentence while Claude writes, and Kokoro is faster than real time, so only the first sentence waits.
-Piper takes over by itself when the Kokoro files are missing, when Kokoro fails, or when a sentence took longer
+Piper speaks. A Kokoro voice can speak German instead: it sounds more natural, but on 4 x86 cores a typical
+sentence takes 1.2 to 1.8 s where Piper takes 0.2 s, and it needs about 430 MB more memory, so it's off. Replies are
+spoken sentence by sentence while Claude writes, and Kokoro is faster than real time, so only the first sentence
+waits. With Kokoro on, Piper takes over by itself when the Kokoro files are missing, when Kokoro fails, or when a sentence took longer
 than it lasts, and then for 5 minutes. English always uses Piper. The trace shows which engine spoke each sentence.
 
 The voice files aren't downloaded: make them once on a laptop with `scripts/export-kokoro.py`, which explains how,
 and copy them to `voices/kokoro/` in the data folder. Settings in `secrets.env`:
 
 ```bash
-MITAURI_TTS_ENGINE=piper        # back to Piper for everything
+MITAURI_TTS_ENGINE=kokoro       # Kokoro for German; piper is the default
 MITAURI_KOKORO_VOICE=thorsten   # or martin
 MITAURI_KOKORO_SPEED=1.0
 MITAURI_KOKORO_THREADS=4

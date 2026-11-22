@@ -60,7 +60,7 @@ class FakeKokoro:
 
 
 def speech_with(tmp_path, monkeypatch, voice):
-    monkeypatch.delenv("MITAURI_TTS_ENGINE", raising=False)
+    monkeypatch.setenv("MITAURI_TTS_ENGINE", "kokoro")
     monkeypatch.setattr(kokoro, "KokoroVoice", lambda folder, name, threads: voice)
     speech = Speech(tmp_path)
     speech._voices = {"de": FakePiper(), "en": FakePiper()}
@@ -119,7 +119,7 @@ def test_a_missing_model_means_piper_without_trying_again(tmp_path, monkeypatch)
         calls.append(name)
         raise FileNotFoundError(name)
 
-    monkeypatch.delenv("MITAURI_TTS_ENGINE", raising=False)
+    monkeypatch.setenv("MITAURI_TTS_ENGINE", "kokoro")
     monkeypatch.setattr(kokoro, "KokoroVoice", missing)
     speech = Speech(tmp_path)
     speech._voices = {"de": FakePiper()}
@@ -127,8 +127,12 @@ def test_a_missing_model_means_piper_without_trying_again(tmp_path, monkeypatch)
     assert calls == ["thorsten"] and [e["reason"] for e in events] == ["unavailable", "unavailable"]
 
 
-def test_the_piper_setting_never_loads_kokoro(tmp_path, monkeypatch):
-    monkeypatch.setenv("MITAURI_TTS_ENGINE", "piper")
+@pytest.mark.parametrize("setting", [None, "piper"])
+def test_piper_is_the_default_and_never_loads_kokoro(tmp_path, monkeypatch, setting):
+    if setting:
+        monkeypatch.setenv("MITAURI_TTS_ENGINE", setting)
+    else:
+        monkeypatch.delenv("MITAURI_TTS_ENGINE", raising=False)
     monkeypatch.setattr(kokoro, "KokoroVoice", lambda *args: pytest.fail("loaded Kokoro"))
     speech = Speech(tmp_path)
     speech._voices = {"de": FakePiper()}
