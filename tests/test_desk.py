@@ -61,6 +61,37 @@ def test_the_chime_is_short_and_soft():
     assert len(sound) < 24_000 * 0.25 and np.abs(sound).max() <= 0.25
 
 
+import pytest  # noqa: E402
+
+from mitauri.api import SentenceSplitter, without_wake_word  # noqa: E402
+
+
+@pytest.mark.parametrize("heard, meant", [
+    ("Hi Javis, wie spät ist es?", "wie spät ist es?"),
+    ("Hey Jarvis. Wie wird das Wetter?", "Wie wird das Wetter?"),
+    ("Jarvis, mach das Licht an.", "mach das Licht an."),
+    ("Wie wird das Wetter, Jarvis?", "Wie wird das Wetter?"),
+    ("Kannst du mir, Jarvis, sagen, wann der Bus fährt?", "Kannst du mir, Jarvis, sagen, wann der Bus fährt?"),
+    ("Hey Jarvis", ""),
+])
+def test_the_wake_word_is_taken_off_what_was_said(heard, meant):
+    assert without_wake_word(heard) == meant
+
+
+def test_a_date_stays_one_sentence_but_sentences_still_end():
+    splitter = SentenceSplitter()
+    pieces = splitter.feed("Es ist 16:56 Uhr am Sonntag, dem 22. November 2026. Um 9 Uhr. Dann frei. Platz 3. danach weiter ")
+    assert pieces + splitter.flush() == ["Es ist 16:56 Uhr am Sonntag, dem 22. November 2026.", "Um 9 Uhr.", "Dann frei.",
+                                         "Platz 3. danach weiter"]
+
+
+def test_a_date_arriving_in_pieces_waits_for_the_month():
+    splitter, spoken = SentenceSplitter(), []
+    for piece in ["Es ist 16:56 Uhr am Sonntag, ", "dem 22. ", "November 2026. ", "Bis gleich 2. ", "Okay."]:
+        spoken += splitter.feed(piece)
+    assert spoken + splitter.flush() == ["Es ist 16:56 Uhr am Sonntag,", "dem 22. November 2026.", "Bis gleich 2.", "Okay."]
+
+
 def test_a_desk_computer_only_talks_by_voice_and_gets_text_to_speak(tmp_path):
     said = {}
 

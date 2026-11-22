@@ -31,7 +31,15 @@ from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker, typed_reply
 
 PORT = API_PORT
 LINK = re.compile(r"https?://\S+")
-SENTENCE = re.compile(r"(.+?(?:[.!?…]+(?=\s)|\n))", re.DOTALL)
+MONTHS = "Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember"
+# A period after a number is an ordinal, not the end, when a month or a lowercase word follows: "dem 22. November".
+# So it waits for the next word before deciding, as Claude's text arrives in pieces.
+SENTENCE = re.compile(
+    r"(.+?(?:(?:[!?…]+|(?<!\d)\.+|(?<=\d)\.(?=\s+\S)(?!\s+(?:" + MONTHS + r"|[a-zäöüß])))(?=\s)|\n))", re.DOTALL)
+# The desk's wake word, and how speech recognition tends to hear it, at the start or the end of what was said.
+WAKE_WORD = r"(?:jarvis|javis|jarvi|jervis|jarwis|dschawis|tschawis)"
+WAKE_START = re.compile(r"^\s*(?:(?:hey|hi|hei|he|hallo)[\s,]+)?" + WAKE_WORD + r"\b[\s,.!?]*", re.IGNORECASE)
+WAKE_END = re.compile(r"[\s,]+" + WAKE_WORD + r"\s*(?=[?.!]?\s*$)", re.IGNORECASE)
 FIRST_CLAUSE = re.compile(r"(.{25,}?[,;])\s+", re.DOTALL)
 MAX_RECORDING_BYTES = 4 * 1024 * 1024  # two minutes of 16 kHz mono audio, or a large photo
 DELIVERY_TIMEOUT_SECONDS = 15
@@ -111,6 +119,11 @@ def asks_to_send(text: str) -> bool:
     if re.sub(r"[^\wäöüß ]", "", text.lower()).strip() in GOING_AHEAD:
         return True
     return SEND_COMMAND.search(text) is not None and ASKING_FOR_ADVICE.search(text) is None
+
+
+def without_wake_word(text: str) -> str:
+    """ "Hey Jarvis, wie spät ist es?" becomes "wie spät ist es?", so instant answers and commands still match."""
+    return WAKE_END.sub("", WAKE_START.sub("", text)).strip()
 
 
 def is_stop_command(text: str) -> bool:
@@ -645,6 +658,8 @@ class Api:
         hearing = asyncio.create_task(self._heard(pcm))
         speaker, speech_seconds = await self._who(pcm)
         transcript, language = await hearing
+        if desk:
+            transcript = without_wake_word(transcript)
         if current := trace.current():
             current.details.update(speaker=speaker.role, via="desk" if desk else "phone")
         heard = time.monotonic() - started
