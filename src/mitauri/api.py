@@ -671,6 +671,8 @@ class Api:
         if wake.is_ringing(self._data_dir) and is_stop_command(transcript):
             wake.request_stop(self._data_dir)
             reply = "Wecker aus."
+        elif desk and is_stop_command(transcript):
+            trace.emit("stopped")  # "Jarvis, stopp" only cut the last answer off, so there's nothing to say
         elif transcript and self._enrollment and (answer := self._enrollment.handle(transcript, speaker, speech_seconds)):
             trace.emit("voices")  # enrolling or forgetting a voice, never through Claude
             reply = answer

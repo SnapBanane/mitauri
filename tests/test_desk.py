@@ -112,12 +112,60 @@ def test_a_desk_computer_only_talks_by_voice_and_gets_text_to_speak(tmp_path):
                     response = await session.post(f"{BASE}/voice", data=b"pcm", headers=headers)
                     return [json.loads(line) for line in (await response.read()).splitlines()]
                 memories = await session.get(f"{BASE}/memories", headers=signed("GET", "/memories"))
-                return memories.status, await speak("hallo", "client"), await speak("Hey Jarvis, Tür auf", "client")
+                return (memories.status, await speak("hallo", "client"), await speak("Hey Jarvis, Tür auf", "client"),
+                        await speak("Jarvis, stopp.", "client"))
         finally:
             await api.stop()
 
-    memories, chat, door = asyncio.run(run())
+    memories, chat, door, stop = asyncio.run(run())
+    assert stop[-1] == {"reply": ""} and not any("sentence" in e for e in stop)  # it only cut the last answer off
     assert memories == 401  # nothing but /voice
     sentences = [e for e in chat if "sentence" in e]
     assert sentences and not any("audio" in e for e in chat)  # it speaks them itself
     assert not any("door" in e for e in door) and "Handy" in door[-1]["reply"]  # the door needs the phone's fingerprint
+
+
+def test_every_sentence_comes_out_equally_loud_and_never_clips():
+    quiet, loud = np.sin(np.arange(2400) / 5).astype(np.float32) * 0.1, np.sin(np.arange(2400) / 5).astype(np.float32) * 0.6
+    assert abs(np.abs(desk.louder(quiet, 1.0)).max() - np.abs(desk.louder(loud, 1.0)).max()) < 1e-6
+    assert np.abs(desk.louder(quiet, 2.0)).max() <= 0.95 + 1e-6  # louder by limiting, not by clipping
+    assert np.mean(np.abs(desk.louder(quiet, 2.0))) > np.mean(np.abs(desk.louder(quiet, 1.0)))
+    assert desk.louder(np.zeros(10, np.float32), 1.0).max() == 0
+
+
+def test_the_jarvis_keywords_and_defaults_are_the_tuned_ones():
+    assert "▁JA VI S" in desk.KWS_KEYWORDS and desk.DEFAULTS["jarvis_threshold"] == 0.05
+
+
+def test_stopping_cuts_off_the_sentence_playing_and_everything_after_it(monkeypatch):
+    import sys
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    played, stopped = [], threading.Event()
+
+    def play(audio, rate, device=None, blocking=True):
+        played.append(round(float(audio[0]), 2))
+        stopped.wait(timeout=5)  # plays until stopped
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(play=play, stop=stopped.set))
+    voice = SimpleNamespace(synthesize=lambda text, speed: np.full(100, float(text), dtype=np.float32))
+    mouth = desk.Mouth(voice, 1.0, 1.0, None, 24_000)
+    first = mouth.new_answer()
+    for text in ("0.1", "0.2", "0.3"):
+        mouth.say(text, first)
+    deadline = time.time() + 5
+    while not played and time.time() < deadline:
+        time.sleep(0.01)
+    mouth.stop()
+    mouth.say("0.4", first)  # a late sentence of the old answer
+    while mouth.busy and time.time() < deadline:
+        time.sleep(0.01)
+    assert played == [0.95] and not mouth.busy  # only the first, louder, and nothing of the old answer after it
+    stopped.clear()
+    mouth.say("0.5", mouth.new_answer())
+    while len(played) < 2 and time.time() < deadline:
+        time.sleep(0.01)
+    stopped.set()
+    assert len(played) == 2  # the next answer speaks again

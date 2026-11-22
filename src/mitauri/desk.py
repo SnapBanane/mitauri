@@ -44,15 +44,19 @@ SPEECH_RATIO = 3.0  # speech is this many times louder than the room's floor
 KWS_MODEL = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 KWS_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/{KWS_MODEL}.tar.bz2"
 KWS_SHA256 = "f170013b4716e41b62b9bfd809687c207cef798ef9bc6534d524e17af9b6561a"
-KWS_KEYWORD = "▁JA R VI S @JARVIS"  # "JARVIS" in the model's BPE tokens
+# "Jarvis" in the model's BPE tokens, and how a German speaker's Jarvis also comes out. With these and the
+# defaults below, synthetic German speech woke it in 11 of 18 sentences with Jarvis and in none of 30 without.
+KWS_KEYWORDS = ["▁JA R VI S", "▁JA VI S", "▁JE R VI S", "▁JA R VE S", "▁CHA R VI S"]
 DEFAULTS = {
     "microphone": None,  # part of the device name; None is Windows' default microphone
     "speaker": "Voicemeeter AUX Input",
     "kokoro_voice": "thorsten",
     "kokoro_speed": 1.0,
     "kokoro_threads": 8,  # only used while speaking, about 0.4 s a sentence on 8 threads
+    "volume": 1.0,  # 1 is as loud as the sound card allows without distortion; more squeezes it louder still
     "hey_jarvis_threshold": 0.5,
-    "jarvis_threshold": 0.25,
+    "jarvis_threshold": 0.05,  # lower wakes more easily; at 0.03, "Das ist ja wirklich viel" woke it too
+    "jarvis_boost": 3.5,
 }
 UNREACHABLE = "Ich erreiche den Server gerade nicht."
 NOT_PAIRED = "Dieser Computer ist nicht mehr mit Mitauri verbunden."
@@ -130,13 +134,13 @@ class Wake:
         self._hey_threshold = chosen["hey_jarvis_threshold"]
         model = _kws_model(directory / "models")
         keywords = model / "jarvis.txt"
-        keywords.write_text(KWS_KEYWORD + "\n", encoding="utf-8")
+        keywords.write_text("".join(f"{tokens} @JARVIS\n" for tokens in KWS_KEYWORDS), encoding="utf-8")
         self._spotter = sherpa_onnx.KeywordSpotter(
             tokens=str(model / "tokens.txt"),
             encoder=str(model / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
             decoder=str(model / "decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
             joiner=str(model / "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"),
-            num_threads=1, keywords_file=str(keywords), keywords_score=1.5,
+            num_threads=1, keywords_file=str(keywords), keywords_score=chosen["jarvis_boost"],
             keywords_threshold=chosen["jarvis_threshold"], provider="cpu")
         self._stream = self._spotter.create_stream()
 
@@ -198,16 +202,29 @@ def chime(rate: int) -> np.ndarray:
     return np.concatenate(notes).astype(np.float32)
 
 
-class Mouth:
-    """Speaks sentences in order. One thread makes the next sentence while the other plays the current one."""
+def louder(audio: np.ndarray, volume: float) -> np.ndarray:
+    """Brings every sentence to the same loudness. Above 1, a soft limiter makes it louder without crackling."""
+    peak = float(np.abs(audio).max()) if audio.size else 0.0
+    if peak == 0.0:
+        return audio
+    scaled = audio / peak * 0.95 * volume
+    return (np.tanh(scaled) / np.tanh(0.95 * volume) * 0.95).astype(np.float32) if volume > 1 else scaled.astype(np.float32)
 
-    def __init__(self, voice, speed: float, device: int | None, rate: int):
-        self._voice, self._speed, self._device, self._rate = voice, speed, device, rate
-        self._texts: queue.Queue[str] = queue.Queue()
-        self._sounds: queue.Queue[np.ndarray] = queue.Queue()
-        self._busy = threading.Event()
-        self._pending = 0
+
+class Mouth:
+    """Speaks sentences in order: one thread makes the next sentence while the other plays the current one.
+
+    stop() cuts it off, also what's still on its way: every answer has a number, and only the newest one is spoken.
+    """
+
+    def __init__(self, voice, speed: float, volume: float, device: int | None, rate: int):
+        self._voice, self._speed, self._volume, self._device, self._rate = voice, speed, volume, device, rate
+        self._texts: queue.Queue[tuple[int, str]] = queue.Queue()
+        self._sounds: queue.Queue[tuple[int, np.ndarray, str]] = queue.Queue()
         self._lock = threading.Lock()
+        self._pending = 0
+        self._answer = 0
+        self.saying = ""  # the sentence being played, so its own "Jarvis" can't wake the computer
         threading.Thread(target=self._make, daemon=True).start()
         threading.Thread(target=self._play, daemon=True).start()
 
@@ -216,21 +233,38 @@ class Mouth:
         with self._lock:
             return self._pending > 0
 
-    def say(self, text: str) -> None:
+    def new_answer(self) -> int:
         with self._lock:
+            return self._answer
+
+    def say(self, text: str, answer: int) -> None:
+        with self._lock:
+            if answer != self._answer:
+                return
             self._pending += 1
-        self._texts.put(text)
+        self._texts.put((answer, text))
 
     def sound(self, audio: np.ndarray) -> None:
         with self._lock:
             self._pending += 1
-        self._sounds.put(audio)
+            answer = self._answer
+        self._sounds.put((answer, audio, ""))
+
+    def stop(self) -> None:
+        import sounddevice
+        with self._lock:
+            self._answer += 1
+        sounddevice.stop()
+        log.info("Interrupted")
 
     def _make(self) -> None:
         while True:
-            text = self._texts.get()
+            answer, text = self._texts.get()
+            if answer != self.new_answer():
+                self._done()
+                continue
             try:
-                self._sounds.put(self._voice.synthesize(text, self._speed))
+                self._sounds.put((answer, louder(self._voice.synthesize(text, self._speed), self._volume), text))
             except Exception:
                 log.exception("Couldn't speak a sentence")
                 self._done()
@@ -238,12 +272,16 @@ class Mouth:
     def _play(self) -> None:
         import sounddevice
         while True:
-            audio = self._sounds.get()
+            answer, audio, text = self._sounds.get()
             try:
-                sounddevice.play(audio, self._rate, device=self._device, blocking=True)
+                if answer == self.new_answer():
+                    self.saying = text
+                    sounddevice.play(audio, self._rate, device=self._device, blocking=True)
             except Exception:
                 log.exception("Couldn't play")
-            self._done()
+            finally:
+                self.saying = ""
+                self._done()
 
     def _done(self) -> None:
         with self._lock:
@@ -263,18 +301,22 @@ def ask(server: str, device: str, key, pcm: bytes):
 
 
 def answer(server: str, device: str, key, pcm: bytes, mouth: Mouth) -> None:
+    """Runs next to the listening, so a new "Jarvis" can cut this answer off while it's still being written."""
+    number = mouth.new_answer()
     try:
         for event in ask(server, device, key, pcm):
+            if number != mouth.new_answer():
+                return  # interrupted: the rest of this answer isn't wanted any more
             if "sentence" in event:
-                mouth.say(event["sentence"])
+                mouth.say(event["sentence"], number)
             elif "transcript" in event:
                 log.info("Heard %d characters", len(event["transcript"]))  # what was said stays out of the log
     except HTTPError as error:
         log.warning("The server refused (%s)", error.code)
-        mouth.say(NOT_PAIRED if error.code == 401 else UNREACHABLE)
+        mouth.say(NOT_PAIRED if error.code == 401 else UNREACHABLE, number)
     except (URLError, OSError, ValueError) as error:
         log.warning("Can't reach the server: %s", error)
-        mouth.say(UNREACHABLE)
+        mouth.say(UNREACHABLE, number)
 
 
 # Running
@@ -295,7 +337,7 @@ def listen(directory: Path) -> None:
     chosen = settings(directory)
     voice = KokoroVoice(directory / "voices" / "kokoro", chosen["kokoro_voice"], chosen["kokoro_threads"])
     voice.synthesize("Hallo.", 1.0)  # the first run is slow, so it happens now and not at the first answer
-    mouth = Mouth(voice, chosen["kokoro_speed"], find_device(chosen["speaker"], output=True), SAMPLE_RATE)
+    mouth = Mouth(voice, chosen["kokoro_speed"], chosen["volume"], find_device(chosen["speaker"], output=True), SAMPLE_RATE)
     wake = Wake(directory, chosen)
     beep = chime(SAMPLE_RATE)
     frames: queue.Queue[np.ndarray] = queue.Queue(maxsize=10 * FRAMES_PER_SECOND)
@@ -304,7 +346,7 @@ def listen(directory: Path) -> None:
         try:
             frames.put_nowait(data[:, 0].copy())
         except queue.Full:
-            pass  # only while an answer is running, when nothing listens anyway
+            pass  # only if this computer is so busy that listening falls behind
 
     recent: collections.deque[np.ndarray] = collections.deque(maxlen=PREROLL_FRAMES)
     with sounddevice.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
@@ -313,11 +355,13 @@ def listen(directory: Path) -> None:
         while True:
             frame = frames.get()
             recent.append(frame)
+            woke = wake.heard(frame)
+            if mouth.busy and "jarvis" in mouth.saying.lower():
+                continue  # the answer itself said Jarvis, and the microphone heard it
+            if not woke:
+                continue
             if mouth.busy:
-                wake.reset()  # it mustn't wake itself when an answer says "Jarvis"
-                continue
-            if not (woke := wake.heard(frame)):
-                continue
+                mouth.stop()  # "Jarvis" while it's talking cuts it off, and what follows is the new question
             levels = [level(f) for f in recent]
             floor = noise_floor(levels)
             recording = list(recent)[utterance_start(levels, floor):]
@@ -327,10 +371,9 @@ def listen(directory: Path) -> None:
             while not end.done(level(frame := frames.get())):
                 recording.append(frame)
             recording.append(frame)
-            answer(config["server"], config["device"], key, np.concatenate(recording).tobytes(), mouth)
+            threading.Thread(target=answer, daemon=True,
+                             args=(config["server"], config["device"], key, np.concatenate(recording).tobytes(), mouth)).start()
             recent.clear()
-            while not frames.empty():
-                frames.get_nowait()
 
 
 def lower_priority() -> None:
@@ -374,7 +417,7 @@ def main() -> None:
         import sounddevice
         chosen = settings(directory)
         voice = KokoroVoice(directory / "voices" / "kokoro", chosen["kokoro_voice"], chosen["kokoro_threads"])
-        sounddevice.play(voice.synthesize(args.text, chosen["kokoro_speed"]), SAMPLE_RATE,
+        sounddevice.play(louder(voice.synthesize(args.text, chosen["kokoro_speed"]), chosen["volume"]), SAMPLE_RATE,
                          device=find_device(chosen["speaker"], output=True), blocking=True)
     else:
         lower_priority()

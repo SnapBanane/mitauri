@@ -302,8 +302,10 @@ priority, about 3 % of one core and nothing on the GPU: openWakeWord's "Hey Jarv
 for "Jarvis" alone. Until one of them fires, no audio leaves the computer, and the last 5 seconds only live in memory
 so a sentence ending in "Jarvis" is heard whole. Then the recording goes to the server, which hears it with Groq and
 recognises the speaker like the phone's, and sends the reply back as text. The computer speaks it with Kokoro, about
-0.4 s a sentence on 8 cores, while the next sentence is still being written. Answers mute the wake words, so Mitauri
-can't wake itself. The door stays on the phone, as it needs the fingerprint.
+0.4 s a sentence on 8 cores, while the next sentence is still being written. Saying "Jarvis" while it talks cuts the
+answer off and starts a new question, and "Jarvis, stopp" just ends it; a sentence that itself says Jarvis can't wake
+it. Every sentence comes out equally loud, and `volume` above 1 makes it louder still. The door stays on the phone,
+as it needs the fingerprint.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install-desk.ps1   # also after updates
