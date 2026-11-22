@@ -14,7 +14,7 @@ from pathlib import Path
 
 DATA = Path(os.environ.get("MITAURI_DATA_DIR", "~/.local/share/mitauri")).expanduser()
 PUBLIC_KEY = Path("~/backup-public.asc").expanduser()
-SKIP = {"models", "voices", "updates"}  # all of these can be downloaded or published again
+SKIP = {"models", "voices", "updates", "traces"}  # downloaded or published again, or only timings
 LIVE_SUFFIXES = {".db-wal", ".db-shm"}
 
 

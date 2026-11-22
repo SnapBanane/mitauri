@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import discord
 
-from . import modules, proposals, reflection, research, transit, untis, wake, wake_planner, weather
+from . import modules, proposals, reflection, research, trace, transit, untis, wake, wake_planner, weather
 from .audit import record
 from .brain import Brain, BrainError
 from .config import Config
@@ -90,10 +90,13 @@ class MitauriBot(discord.Client):
             self._brain.reset()
             await message.channel.send("Starting a fresh conversation. I still remember your saved facts.")
             return
-        async with message.channel.typing():
-            reply = await self._ask(message.content)
-        for part in split_message(reply):
-            await message.channel.send(part)
+        with trace.request("discord"):
+            trace.emit("message", chars=len(message.content), live={"text": message.content})
+            async with message.channel.typing():
+                reply = await self._ask(message.content)
+            with trace.stage("delivery", live={"text": reply}):
+                for part in split_message(reply):
+                    await message.channel.send(part)
 
     async def _ask_for_briefing(self) -> str:
         try:
@@ -123,7 +126,9 @@ class MitauriBot(discord.Client):
         steps = [self._check_school_wake(now), self._deliver_reminders(now), self._report_proposals(), self._check_left_behind(), self._report_research(), self._send_briefing(now), self._run_routines(now), self._reflect(now)]
         for step in steps:
             try:
-                await step
+                # Quiet, so the checks that find nothing to do every few seconds don't show up.
+                with trace.request("proactive", quiet=True, job=step.__name__.lstrip("_")):
+                    await step
             except Exception:
                 log.exception("A scheduled step failed")
 

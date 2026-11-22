@@ -272,6 +272,35 @@ def test_stream_reports_a_tool_call_only_before_any_words(tmp_path):
     assert pieces[0] is TOOL_CALL and pieces[1:] == ["Hi", "\n"]
 
 
+def test_stream_traces_each_tool_by_name_but_never_its_arguments(tmp_path):
+    from mitauri import trace
+    use = event(type="stream_event", event={"type": "content_block_start", "content_block": {
+        "type": "tool_use", "id": "t1", "name": "mcp__mitauri__get_weather", "input": {}}})
+    result = event(type="user", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "is_error": True}]})
+    argument = event(type="stream_event", event={"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": "Berlin"}})
+    script = "\n".join([use, argument, result, delta("Sonnig"), event(type="result", is_error=False, session_id="s2")])
+    brain = make_brain(tmp_path, script)
+    heard = []
+    stop = trace.subscribe(heard.append)
+
+    async def go():
+        try:
+            with trace.request("app"):
+                return await brain.ask("Wetter?")
+        finally:
+            await brain.close()
+
+    try:
+        assert asyncio.run(go()) == "Sonnig"
+    finally:
+        stop()
+    steps = [(e["stage"], e["phase"], e.get("tool"), e["status"]) for e in heard if e["stage"] in ("tool", "brain")]
+    assert steps == [("brain", "start", None, "ok"), ("tool", "start", "get_weather", "ok"),
+                     ("tool", "end", "get_weather", "error"), ("brain", "end", None, "ok")]
+    assert "Berlin" not in json.dumps(heard)
+    assert any(e["stage"] == "brain_first_words" for e in heard)
+
+
 def test_lock_down_makes_existing_files_private(tmp_path):
     (tmp_path / "sub").mkdir()
     for path in (tmp_path / "a.db", tmp_path / "sub" / "b"):

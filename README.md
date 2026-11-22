@@ -312,6 +312,21 @@ uses some battery. It keeps the answers in memory only and drops them about a mi
 history builds up; the audit log only notes that the location was asked for. The map link opens OpenStreetMap, which then
 sees those coordinates, and only when you click it.
 
+## Tracing
+
+Every request gets a trace ID: a voice message, an app chat or photo, a Discord message, and each proactive job that
+does something (a reminder, the briefing, a wake-up, a research report). Each stage reports its start, end, duration in
+milliseconds and status (`ok`, `error` or `fallback`): audio received, speech recognition and which engine heard it,
+Claude with its first words and each tool it uses, every voice sentence, the first audio sent and the delivery.
+
+The events go to `traces/YYYY-MM-DD.jsonl` in the data folder, one file per day, and files older than 7 days are deleted.
+They hold names, timings and sizes only: never audio, never what was said or answered, and never a tool's arguments.
+The words only go to live listeners in memory, such as a status page that's open. Backups leave traces out.
+
+```bash
+jq -c 'select(.phase=="end") | [.source, .stage, .ms, .status]' ~/.local/share/mitauri/traces/$(date +%F).jsonl
+```
+
 ## Phone app
 
 The Android app in `android/` chats with Mitauri over Tailscale, stays connected in the background,

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import WSMsgType, web
 
-from . import app_update, dashboard, instant, modules, reflection, style, wake
+from . import app_update, dashboard, instant, modules, reflection, style, trace, wake
 from .audit import record
 from .auth import Devices, FailureLimiter
 from .brain import TOOL_CALL, BrainError
@@ -48,6 +48,7 @@ ASKING_FOR_ADVICE = re.compile(r"(?i)\b(soll ich|sollte ich|should i|what would)
 GOING_AHEAD = {"ja", "jo", "jap", "ja bitte", "yes", "yep", "ok", "okay", "mach", "mach das", "mach mal", "schick", "schick es", "send it"}
 MAX_SPEECH_CHARS = 2_000
 PREPARED_MAX_TAIL_BYTES = 32_000  # 1 s of audio: what the phone may record after preparing, all of it quiet
+PCM_BYTES_PER_SECOND = 32_000  # 16 kHz mono, 16 bit
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
 MAX_PENDING_REMINDERS = 100
@@ -393,9 +394,15 @@ class Api:
                 future.set_result(data)
 
     async def _answer(self, socket: web.WebSocketResponse, message_id: str, text: str) -> None:
+        with trace.request("app"):
+            trace.emit("message", chars=len(text), live={"text": text})
+            await self._answer_traced(socket, message_id, text)
+
+    async def _answer_traced(self, socket: web.WebSocketResponse, message_id: str, text: str) -> None:
         if is_door_command(text) and modules.is_enabled(self._data_dir, "door"):
             # Goes straight to the phone. Claude isn't involved, so nothing it reads can trigger this.
             record(self._data_dir, "door_command", via="text")
+            trace.emit("door")
             if not socket.closed:
                 await socket.send_json({"type": "door_command"})
                 # The phone reports what really happened, as it can still refuse or be cancelled.
@@ -403,8 +410,10 @@ class Api:
             return
         self._keep_style_lines(style.MITAURI, [text])
         if answer := await self._instant_reply(text):
+            trace.emit("instant")
             if not socket.closed:
                 await socket.send_json({"type": "reply", "id": message_id, "text": answer[0]})
+            trace.emit("delivery", status="ok" if not socket.closed else "error", live={"text": answer[0]})
             return
         async with self._turn:
             # Decided from the typed words, which outside text can't change. It's good for one send, for this message.
@@ -419,6 +428,7 @@ class Api:
                 self._may_send_once = False
         if not socket.closed:
             await socket.send_json({"type": "reply", "id": message_id, "text": reply})
+        trace.emit("delivery", status="ok" if not socket.closed else "error", live={"text": reply})
 
     def _keep_style_lines(self, source: str, lines: list[str], learn_now: bool = False) -> None:
         self._style.add(source, lines)
@@ -463,12 +473,15 @@ class Api:
         if not image.startswith(JPEG_START) or len(text) > MAX_MESSAGE_CHARS:
             raise web.HTTPBadRequest()
         record(self._data_dir, "photo_sent")
-        async with self._turn:
-            try:
-                reply = await self._brain.ask(text or "Was siehst du auf diesem Bild?", image=("image/jpeg", encoded))
-            except BrainError as error:
-                log.warning("A chat reply failed")
-                reply = f"Something went wrong: {error}"
+        with trace.request("app", kind="photo"):
+            trace.emit("photo", bytes=len(image), live={"text": text})
+            async with self._turn:
+                try:
+                    reply = await self._brain.ask(text or "Was siehst du auf diesem Bild?", image=("image/jpeg", encoded))
+                except BrainError as error:
+                    log.warning("A chat reply failed")
+                    reply = f"Something went wrong: {error}"
+            trace.emit("delivery", live={"text": reply})
         return web.json_response({"reply": reply})
 
     async def deliver(self, kind: str, text: str, **fields) -> bool:
@@ -479,14 +492,16 @@ class Api:
         delivery_id = uuid.uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self._pending[delivery_id] = future
-        try:
-            await phone.send_json({"type": kind, "id": delivery_id, "text": text, **fields})
-            await asyncio.wait_for(future, DELIVERY_TIMEOUT_SECONDS)
-            return True
-        except (TimeoutError, ConnectionError):
-            return False
-        finally:
-            del self._pending[delivery_id]
+        with trace.stage("delivery", kind=kind) as info:
+            try:
+                await phone.send_json({"type": kind, "id": delivery_id, "text": text, **fields})
+                await asyncio.wait_for(future, DELIVERY_TIMEOUT_SECONDS)
+                return True
+            except (TimeoutError, ConnectionError):
+                info["status"] = "error"
+                return False
+            finally:
+                del self._pending[delivery_id]
 
     async def _on_app_update(self, _: web.Request) -> web.Response:
         return web.json_response(app_update.latest(self._data_dir) or {})
@@ -588,6 +603,7 @@ class Api:
                 and hashlib.sha256(pcm[:size]).digest() == digest
             )
             if usable:
+                trace.note(prepared=True)
                 try:
                     return await task
                 except Exception:
@@ -596,8 +612,17 @@ class Api:
 
     async def _on_voice(self, request: web.Request) -> web.StreamResponse:
         """Streams one JSON line per event, so the phone can speak before the reply is complete."""
+        with trace.request("voice"):
+            return await self._voice(request)
+
+    async def _voice(self, request: web.Request) -> web.StreamResponse:
         started = time.monotonic()
-        transcript, language = await self._hear(await request.read())
+        pcm = await request.read()
+        # Only how much audio came, never the audio itself.
+        trace.emit("audio_received", bytes=len(pcm), seconds=round(len(pcm) / PCM_BYTES_PER_SECOND, 2))
+        with trace.stage("stt") as info:
+            transcript, language = await self._hear(pcm)
+            info.update(chars=len(transcript), language=language, live={"text": transcript})
         heard = time.monotonic() - started
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await response.prepare(request)
@@ -609,8 +634,10 @@ class Api:
             reply = "Wecker aus."
         elif is_door_command(transcript) and modules.is_enabled(self._data_dir, "door"):
             record(self._data_dir, "door_command", via="voice")
+            trace.emit("door")
             await phone.send({"door": True})
         elif transcript and (answer := await self._instant_reply(transcript)):
+            trace.emit("instant")
             reply = answer[0]
             await phone.send(await self._voice_event(*answer))
             log.info("Voice timing: heard in %.2f s, answered instantly at %.2f s", heard, time.monotonic() - started)
@@ -651,12 +678,18 @@ class Api:
                      heard, first_words or 0, time.monotonic() - started)
         await phone.send({"reply": reply.strip()})
         await phone.finish()
+        trace.emit("delivery", status="ok" if phone.is_open else "error", live={"text": reply.strip()})
         return response
 
     async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str) -> None:
+        first = True
         while (phrase := await phrases.get()) is not None:
             if phone.is_open:
-                await phone.send(await self._voice_event(phrase, language))
+                event = await self._voice_event(phrase, language)
+                await phone.send(event)
+                if first and "audio" in event and (current := trace.current()):
+                    first = False
+                    trace.emit("first_audio", ms=current.elapsed_ms())
 
     async def _on_speak(self, request: web.Request) -> web.Response:
         try:

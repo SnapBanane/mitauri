@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import modules, skills, style
+from . import modules, skills, style, trace
 from .config import Config
 from .memory import Memory
 
@@ -88,6 +88,26 @@ class _ToolCall(str):
 TOOL_CALL = _ToolCall()
 
 
+def tool_label(name: str) -> str:
+    """mcp__mitauri__get_weather becomes get_weather. Built-in tools keep their name."""
+    return name.removeprefix("mcp__mitauri__")
+
+
+def _trace_tool_start(block: dict, tools: dict[str, tuple[str, float]]) -> None:
+    name = tool_label(str(block.get("name", "?")))
+    tools[str(block.get("id", ""))] = (name, time.perf_counter())
+    trace.emit("tool", "start", tool=name)  # only the name: arguments can hold anything the user said
+
+
+def _trace_tool_results(event: dict, tools: dict[str, tuple[str, float]]) -> None:
+    content = event.get("message", {}).get("content")
+    for block in content if isinstance(content, list) else []:
+        if isinstance(block, dict) and block.get("type") == "tool_result" and (found := tools.pop(str(block.get("tool_use_id")), None)):
+            name, started = found
+            trace.emit("tool", "end", ms=round((time.perf_counter() - started) * 1000),
+                       status="error" if block.get("is_error") else "ok", tool=name)
+
+
 class Brain:
     """Talks to Claude through the Claude Code CLI, so it runs on the user's subscription.
 
@@ -157,6 +177,11 @@ class Brain:
             ]
         message = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
         async with self._lock:
+            # Not trace.stage: this generator yields to its caller in between, which has stages of its own.
+            started = time.perf_counter()
+            first_words = None
+            status = "error"
+            trace.emit("brain", "start", limited=self._limited)
             try:
                 # A process can die while idle, so one that fails before answering gets one retry.
                 for retry in (True, False):
@@ -169,8 +194,12 @@ class Brain:
                         async with asyncio.timeout(TIMEOUT_SECONDS):
                             async for piece in self._read_turn(process):
                                 has_text = has_text or bool(piece)
+                                if first_words is None and piece:
+                                    first_words = round((time.perf_counter() - started) * 1000)
+                                    trace.emit("brain_first_words", ms=first_words)
                                 yield piece
                             finished = True
+                            status = "ok"
                     except (ConnectionError, BrainProcessEnded):
                         await self._stop_process()
                         if has_text or not retry:
@@ -183,13 +212,19 @@ class Brain:
             except json.JSONDecodeError:
                 await self._stop_process()
                 raise BrainError("Claude Code sent something unreadable.") from None
+            finally:
+                trace.emit("brain", "end", ms=round((time.perf_counter() - started) * 1000), status=status,
+                           first_words_ms=first_words, limited=self._limited)
         if self._system_prompt() != self._process_prompt:
             self._warm_soon()
 
     async def _read_turn(self, process: asyncio.subprocess.Process) -> AsyncIterator[str]:
         has_text = False
+        tools: dict[str, tuple[str, float]] = {}  # tool_use id: name and start, until its result comes back
         async for line in process.stdout:
             event = json.loads(line)
+            if event.get("type") == "user":
+                _trace_tool_results(event, tools)
             if event.get("type") == "result":
                 if event.get("is_error"):
                     raise BrainError(event.get("result") or "Claude Code reported an error.")
@@ -201,6 +236,7 @@ class Brain:
                 if inner.get("type") == "content_block_start" and has_text:
                     yield "\n"  # text after a tool call starts a new thought
                 elif inner.get("type") == "content_block_start" and inner.get("content_block", {}).get("type") == "tool_use":
+                    _trace_tool_start(inner["content_block"], tools)
                     yield TOOL_CALL
                 elif inner.get("type") == "content_block_delta" and inner["delta"].get("type") == "text_delta":
                     has_text = True

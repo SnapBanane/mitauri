@@ -694,6 +694,30 @@ def test_voice_returns_transcript_and_reply(tmp_path):
     with_api(test, tmp_path)
 
 
+def test_a_voice_request_is_traced_without_its_audio_or_words_on_disk(tmp_path):
+    from mitauri import trace
+    trace.configure(tmp_path)
+    heard = []
+    stop = trace.subscribe(heard.append)
+
+    async def test(session):
+        await session.post(f"{BASE}/voice", data=b"audio-bytes", headers=signed("POST", "/voice", b"audio-bytes"))
+    try:
+        with_api(test, tmp_path)
+    finally:
+        stop()
+        trace._file.close()
+        trace._folder, trace._file, trace._file_day = None, None, None
+    stages = [e["stage"] for e in heard]
+    for expected in ("request", "audio_received", "stt", "first_audio", "delivery"):
+        assert expected in stages
+    assert len({e["trace"] for e in heard}) == 1 and {e["source"] for e in heard} == {"voice"}
+    assert next(e for e in heard if e["stage"] == "audio_received")["bytes"] == len(b"audio-bytes")
+    assert any(e.get("text") == "hallo" for e in heard)  # live listeners see the transcript
+    on_disk = "".join(p.read_text() for p in (tmp_path / "traces").iterdir())
+    assert "audio-bytes" not in on_disk and "hallo" not in on_disk and "Tee" not in on_disk
+
+
 def voice_events_for(tmp_path, pieces):
     class Brain(FakeBrain):
         async def stream(self, text, spoken=False):

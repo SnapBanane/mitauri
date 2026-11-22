@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from . import dashboard, modules, proposals, wake
+from . import dashboard, modules, proposals, trace, wake
 from .api import Api, load_token
 from .auth import Devices
 from .chat_memory import ChatMemory
@@ -236,6 +236,7 @@ def main() -> None:
     if port_in_use(API_PORT):
         raise SystemExit(f"Mitauri is already running: port {API_PORT} is in use. Stop the other copy first.")
     log.info(startup_summary(config, os.environ.get("MITAURI_WHISPER_MODEL", "small"), WHISPER_THREADS))
+    trace.configure(config.data_dir)
     speech = Speech(config.data_dir)
     speech.preload()
     new_token(config.data_dir)

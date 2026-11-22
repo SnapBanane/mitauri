@@ -25,6 +25,8 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from . import trace
+
 VOICE_ROOT = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 VOICES = {
     "de": ("de/de_DE/thorsten", "de_DE-thorsten"),
@@ -182,16 +184,20 @@ class Speech:
             speech = only_speech(audio)
             if not speech.size:
                 return ""
+            trace.note(engine="groq", speech_seconds=round(speech.size / SAMPLE_RATE, 2))
             text = self._ask_groq(speech, language)
             if text is not None:
                 return text
+            trace.note(status="fallback")
         parakeet = self._load_parakeet()
         if parakeet is not None:
             speech = only_speech(audio)
             if not speech.size:
                 return ""
             if speech.size >= SHORT_CLIP_SECONDS * SAMPLE_RATE:
+                trace.note(engine="parakeet")
                 return parakeet.recognize(speech, sample_rate=SAMPLE_RATE).strip()
+        trace.note(engine="whisper")
         segments, _ = self._load_whisper().transcribe(
             audio, language=language, beam_size=1, vad_filter=True,
             condition_on_previous_text=False, without_timestamps=True,
@@ -205,11 +211,16 @@ class Speech:
 
     def synthesize(self, text: str, language: str) -> bytes:
         """Returns WAV audio, using the English voice for languages without their own."""
+        with trace.stage("tts", engine="piper", fallback=False, chars=len(text)) as info:
+            return self._synthesize(text, language, info)
+
+    def _synthesize(self, text: str, language: str, info: dict) -> bytes:
         buffer = io.BytesIO()
         key = (language, text)
         with self._speaking:
             if key in self._voice_cache:
                 self._voice_cache.move_to_end(key)
+                info["cached"] = True
                 return self._voice_cache[key]
             voice = self._load_voice(language if language in VOICES else "en")
             with wave.open(buffer, "wb") as output:
