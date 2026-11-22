@@ -58,6 +58,14 @@ LIMITED_NOTE = """
 This chat is on Discord, which is less private than the Mitauri app, so here you have no access to
 the user's calendar, tasks, memories or location. If they ask for those, point them to the app."""
 
+GUEST_NOTE = """
+
+Right now you are not speaking with your user. It's someone near their phone whose voice you don't know, or whom
+your user hasn't given access; each message says who is speaking. Be friendly and help with general questions, the
+weather, buses and trains, share prices and timers. You have no access to your user's calendar, tasks, notes,
+memories, messages, location or anything else of theirs, and you can't open doors or act for them. If asked, say
+kindly that only your user can do that, and never reveal anything about them."""
+
 
 def transcript_dir(data_dir: Path, home: Path | None = None) -> Path:
     """Where Claude Code keeps the conversation logs for sessions run from this folder."""
@@ -115,11 +123,13 @@ class Brain:
     uses memory while idle: tokens are spent when a message is sent.
     """
 
-    def __init__(self, config: Config, memory: Memory, limited: bool = False):
+    def __init__(self, config: Config, memory: Memory, limited: bool = False, guest: bool = False):
+        """limited is for Discord. guest is for voices that aren't the owner's, with their own conversation."""
         self._config = config
         self._memory = memory
-        self._limited = limited
-        suffix = "-limited" if limited else ""
+        self._limited = limited or guest  # neither sees memories, style or skills
+        self._guest = guest
+        suffix = "-guest" if guest else "-limited" if limited else ""
         self._session_file = config.data_dir / f"session{suffix}.txt"
         self._error_log = config.data_dir / f"claude-errors{suffix}.log"
         self._mcp_config = config.data_dir / f"mcp{suffix}.json"
@@ -132,7 +142,7 @@ class Brain:
                 "MITAURI_THINKING_MODEL": config.thinking_model,
                 "PATH": os.environ.get("PATH", ""),
                 "CLAUDE_CODE_DISABLE_ADVISOR_TOOL": "1",
-                "MITAURI_TOOL_PROFILE": "limited" if limited else "full",
+                "MITAURI_TOOL_PROFILE": "guest" if guest else "limited" if limited else "full",
                 "HOME": os.environ.get("HOME", ""),
             },
         }}}))
@@ -304,7 +314,7 @@ class Brain:
         if not self._limited and modules.is_enabled(self._config.data_dir, "skills"):
             writing += skills.prompt_section(self._config.data_dir)
         prompt = SYSTEM_PROMPT.format(facts=self._facts(), module_guidance=guidance, style=writing)
-        return prompt + (LIMITED_NOTE if self._limited else "")
+        return prompt + (GUEST_NOTE if self._guest else LIMITED_NOTE if self._limited else "")
 
     def _command(self, session: str | None, prompt: str) -> list[str]:
         command = [

@@ -22,6 +22,7 @@ dependencies = [
     "httpx>=0.27,<1",
     "onnxruntime>=1.20",
     "av>=12",
+    "sherpa-onnx>=2.0.3,<3",  # speaker recognition
     # The German front end the Kokoro voices were trained with, pinned to that commit
     "misaki[de] @ git+https://github.com/semidark/misaki@6d252a2e02f3b030f22f56686f1a73786c16ffc8",
 ]

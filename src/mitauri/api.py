@@ -14,9 +14,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import numpy as np
 from aiohttp import WSMsgType, web
 
-from . import app_update, dashboard, instant, modules, reflection, style, trace, wake
+from . import app_update, dashboard, instant, modules, permissions, reflection, style, trace, wake
 from .audit import record
 from .auth import Devices, FailureLimiter
 from .brain import TOOL_CALL, BrainError
@@ -25,7 +26,8 @@ from .reminders import Reminders
 from .skills import Skills
 from .style import StyleLearner
 from .config import API_PORT, LOCATION_TIMEOUT_SECONDS, load_token  # noqa: F401
-from .speech import WAITING
+from .speech import WAITING, only_speech
+from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker
 
 PORT = API_PORT
 LINK = re.compile(r"https?://\S+")
@@ -49,6 +51,7 @@ GOING_AHEAD = {"ja", "jo", "jap", "ja bitte", "yes", "yep", "ok", "okay", "mach"
 MAX_SPEECH_CHARS = 2_000
 PREPARED_MAX_TAIL_BYTES = 32_000  # 1 s of audio: what the phone may record after preparing, all of it quiet
 PCM_BYTES_PER_SECOND = 32_000  # 16 kHz mono, 16 bit
+GUEST_CONVERSATION_SECONDS = 600  # after this long without a guest speaking, the next guest starts a new conversation
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
 MAX_PENDING_REMINDERS = 100
@@ -148,7 +151,12 @@ class SentenceSplitter:
 
 
 class Api:
-    def __init__(self, brain, internal_token: str, data_dir, speech=None, memory=None, presence=None, history=None):
+    def __init__(self, brain, internal_token: str, data_dir, speech=None, memory=None, presence=None, history=None,
+                 voices=None, guest_brain=None):
+        self._voices = voices
+        self._enrollment = Enrollment(voices) if voices else None
+        self._guest_brain = guest_brain  # its own conversation, so a guest never sees the owner's
+        self._guest_spoke_at = float("-inf")  # the first guest after a start never continues an earlier guest's chat
         self._history = history
         self._presence = presence
         self._live = None
@@ -521,11 +529,11 @@ class Api:
         await phone.send_json({"type": "update_available"})
         return web.json_response({"told_phone": True})
 
-    async def _instant_reply(self, text: str) -> tuple[str, str] | None:
+    async def _instant_reply(self, text: str, speaker: Speaker = EVERYONE_IS_OWNER) -> tuple[str, str] | None:
         """Answers without Claude if it can, as (reply, language). None means Claude handles it, also after a failure."""
         request = instant.parse(text)
-        if request is None:
-            return None
+        if request is None or not permissions.allows(speaker.role, request.kind):
+            return None  # a guest's reminder goes to the guests' Claude, which can't set one and says so
         german = request.language == "de"
         if request.kind in ("time", "date"):
             now = datetime.now(ZoneInfo(os.environ.get("MITAURI_TIMEZONE", "Europe/Berlin")))
@@ -536,9 +544,10 @@ class Api:
             reply = await asyncio.to_thread(self._do_instant, request)
             if reply is None:
                 return None
-        # Claude didn't see this exchange, so it hears about it with the next message.
-        self._instant_notes = [*self._instant_notes, f"{text} -> {reply}"][-MAX_INSTANT_NOTES:]
-        self._remember(text, reply)
+        if speaker.is_owner:
+            # Claude didn't see this exchange, so it hears about it with the next message.
+            self._instant_notes = [*self._instant_notes, f"{text} -> {reply}"][-MAX_INSTANT_NOTES:]
+            self._remember(text, reply)
         return reply, request.language
 
     def _do_instant(self, request: instant.Instant) -> str | None:
@@ -620,9 +629,12 @@ class Api:
         pcm = await request.read()
         # Only how much audio came, never the audio itself.
         trace.emit("audio_received", bytes=len(pcm), seconds=round(len(pcm) / PCM_BYTES_PER_SECOND, 2))
-        with trace.stage("stt") as info:
-            transcript, language = await self._hear(pcm)
-            info.update(chars=len(transcript), language=language, live={"text": transcript})
+        # Who is speaking is found while Groq hears what was said, so it adds no wait.
+        hearing = asyncio.create_task(self._heard(pcm))
+        speaker, speech_seconds = await self._who(pcm)
+        transcript, language = await hearing
+        if current := trace.current():
+            current.details["speaker"] = speaker.role
         heard = time.monotonic() - started
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await response.prepare(request)
@@ -632,11 +644,21 @@ class Api:
         if wake.is_ringing(self._data_dir) and is_stop_command(transcript):
             wake.request_stop(self._data_dir)
             reply = "Wecker aus."
+        elif transcript and self._enrollment and (answer := self._enrollment.handle(transcript, speaker, speech_seconds)):
+            trace.emit("voices")  # enrolling or forgetting a voice, never through Claude
+            reply = answer
+            await phone.send(await self._voice_event(answer, "de"))
         elif is_door_command(transcript) and modules.is_enabled(self._data_dir, "door"):
-            record(self._data_dir, "door_command", via="voice")
-            trace.emit("door")
-            await phone.send({"door": True})
-        elif transcript and (answer := await self._instant_reply(transcript)):
+            if permissions.allows(speaker.role, "door"):
+                record(self._data_dir, "door_command", via="voice")
+                trace.emit("door")
+                await phone.send({"door": True})
+            else:
+                record(self._data_dir, "door_refused", via="voice")
+                trace.emit("door", status="refused")
+                reply = "Die Tür öffne ich nur für meinen Nutzer."
+                await phone.send(await self._voice_event(reply, "de"))
+        elif transcript and (answer := await self._instant_reply(transcript, speaker)):
             trace.emit("instant")
             reply = answer[0]
             await phone.send(await self._voice_event(*answer))
@@ -645,13 +667,14 @@ class Api:
             splitter = SentenceSplitter()
             phrases: asyncio.Queue[str | None] = asyncio.Queue()
             # Voices are made while Claude is still writing, and travel with the text to save a second request.
-            speaker = asyncio.create_task(self._send_voices(phone, phrases, language))
+            voicing = asyncio.create_task(self._send_voices(phone, phrases, language))
             first_words = None
-            # Speech never gets a send permission until voices are recognised, so nobody nearby can send as the user.
+            brain, message = self._brain_for(speaker, transcript)
+            # Speech never gets a send permission, as a recognised voice is still no proof, so nobody nearby can send as the user.
             async with self._turn:
                 try:
                     # Runs to the end even if the phone hangs up, so the conversation stays consistent.
-                    async for piece in self._brain.stream(self._with_instant_notes(transcript), spoken=True):
+                    async for piece in brain.stream(message, spoken=True):
                         if piece is TOOL_CALL:
                             # Tools and the thinking after them take seconds, so the user hears something meanwhile.
                             # It's only spoken, because it isn't part of Claude's reply.
@@ -666,20 +689,55 @@ class Api:
                             phrases.put_nowait(sentence)
                     for sentence in splitter.flush():
                         phrases.put_nowait(sentence)
-                    self._remember(transcript, reply.strip())
+                    if speaker.is_owner:  # a guest's words never go into the owner's history
+                        self._remember(transcript, reply.strip())
                 except BrainError as error:
                     log.warning("A chat reply failed")
                     reply = f"Something went wrong: {error}"
                     phrases.put_nowait(reply)
                 finally:
                     phrases.put_nowait(None)
-            await speaker
+            await voicing
             log.info("Voice timing: heard in %.2f s, first words at %.2f s, all done at %.2f s",
                      heard, first_words or 0, time.monotonic() - started)
         await phone.send({"reply": reply.strip()})
         await phone.finish()
         trace.emit("delivery", status="ok" if phone.is_open else "error", live={"text": reply.strip()})
         return response
+
+    async def _heard(self, pcm: bytes) -> tuple[str, str]:
+        with trace.stage("stt") as info:
+            transcript, language = await self._hear(pcm)
+            info.update(chars=len(transcript), language=language, live={"text": transcript})
+        return transcript, language
+
+    async def _who(self, pcm: bytes) -> tuple[Speaker, float]:
+        """The speaker, and how many seconds of speech the recording had."""
+        if self._voices is None:
+            return EVERYONE_IS_OWNER, 0.0
+        with trace.stage("speaker_id") as info:
+            speech = await asyncio.to_thread(only_speech, np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768)
+            try:
+                speaker = await asyncio.to_thread(self._voices.identify, speech, self._enrollment.active)
+            except Exception:
+                log.exception("Couldn't recognise the voice")
+                info["status"] = "error"
+                # Unsure means guest, once there's an owner to protect.
+                speaker = Speaker("guest") if self._voices.has_owner() else EVERYONE_IS_OWNER
+            # The score is kept for tuning the threshold; the name only shows live.
+            info.update(role=speaker.role, score=None if speaker.score is None else round(speaker.score, 3),
+                        live={"name": speaker.name})
+        return speaker, len(speech) / 16_000
+
+    def _brain_for(self, speaker: Speaker, transcript: str):
+        """The owner's Brain and conversation, or the guests' one, and the message saying who speaks."""
+        if speaker.is_owner:
+            label = f"[Sprecher: {speaker.label()}]\n" if speaker.name else ""
+            return self._brain, label + self._with_instant_notes(transcript)
+        if time.monotonic() - self._guest_spoke_at > GUEST_CONVERSATION_SECONDS:
+            self._guest_brain.reset()  # a new guest starts fresh, without what the last one said
+        self._guest_spoke_at = time.monotonic()
+        return self._guest_brain, f"[Sprecher: {speaker.label()}, ohne Zugriff auf die Daten deines Nutzers]\n{transcript}"
 
     async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str) -> None:
         first = True

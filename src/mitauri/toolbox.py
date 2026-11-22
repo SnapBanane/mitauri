@@ -8,7 +8,7 @@ from urllib.request import Request, urlopen
 
 from mcp.server.fastmcp import FastMCP
 
-from . import modules
+from . import modules, permissions
 from .audit import record
 from .config import API_PORT, LOCATION_TIMEOUT_SECONDS, data_dir, load_token
 
@@ -33,8 +33,11 @@ def tool_for(module: str, limited: list[str] | None = None):
             record(data_dir(), "tool", name=function.__name__, ok=True)
             return result
 
-        # Discord is less private than the app, so it only gets tools that can't reach personal data.
-        allowed_here = os.environ.get("MITAURI_TOOL_PROFILE") != "limited" or function.__name__ in limited_names
+        # Discord is less private than the app, so it only gets tools that can't reach personal data. A guest's
+        # Claude only gets what permissions allows a guest, so it can't even try the rest.
+        profile = os.environ.get("MITAURI_TOOL_PROFILE")
+        allowed_here = {"limited": function.__name__ in limited_names,
+                        "guest": permissions.allows("guest", function.__name__)}.get(profile, True)
         if allowed_here and modules.is_enabled(data_dir(), module):
             server.tool()(wrapper)
         return wrapper

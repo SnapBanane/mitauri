@@ -23,6 +23,7 @@ from .presence import DEFAULT_SENSOR, Presence, beacon_key, load_key, parse_beac
 from .reminders import Reminders
 from .chat_memory import MODEL as SEARCH_MODEL
 from .speech import GROQ_MODEL, VOICES, WHISPER_THREADS, Speech, kokoro_speed, kokoro_voice, speech_engine, tts_engine, voice_files
+from .voices import Voices
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,10 @@ def main() -> None:
     skill_command = commands.add_parser("skills", help="see what Mitauri has learned, and undo or forget it")
     skill_command.add_argument("action", choices=["list", "show", "undo", "forget"], nargs="?", default="list")
     skill_command.add_argument("name", nargs="?")
+    voice_command = commands.add_parser("voices", help="see whose voices Mitauri knows, delete one, or change a role")
+    voice_command.add_argument("action", choices=["list", "delete", "role"], nargs="?", default="list")
+    voice_command.add_argument("name", nargs="?")
+    voice_command.add_argument("role", nargs="?", choices=["family", "friend"])
     commands.add_parser("reflect", help="run the nightly review now, using one Claude request")
     ask = commands.add_parser("ask", help="send one message from the terminal")
     ask.add_argument("message")
@@ -196,6 +201,10 @@ def main() -> None:
         review_skills(config.data_dir, args.action, args.name)
         return
 
+    if args.command == "voices":
+        print(manage_voices(Voices(config.data_dir), args.action, args.name, args.role))
+        return
+
     if args.command == "reflect":
         from zoneinfo import ZoneInfo
         from . import reflection
@@ -253,7 +262,10 @@ def main() -> None:
         if sensors:  # the beacon is only for USB sensors to hear, and a server has no Bluetooth to send it with
             start_laptop_beacon(load_key(config.data_dir))
     history = ChatMemory(config.data_dir / "chat_memory.db")
-    api = Api(brain, load_token(config.data_dir), config.data_dir, speech, memory, presence, history)
+    voices = Voices(config.data_dir)
+    voices.prune_scores()
+    api = Api(brain, load_token(config.data_dir), config.data_dir, speech, memory, presence, history,
+              voices, Brain(config, memory, guest=True))
     bot = MitauriBot(int(user_id), Brain(config, memory, limited=True), reminders, config, api, brain, speech, memory)
     bot.presence, bot.watched_labels = presence, watched
     api.discord_ready = lambda: bot.is_ready() and not bot.is_closed()
@@ -333,6 +345,24 @@ def review_proposal(action: str, proposal_id: str | None, feedback: str = "") ->
         for name in applied:
             print("changed", name)
         print("Run the tests, then restart Mitauri.")
+
+
+def manage_voices(voices: Voices, action: str, name: str | None, role: str | None) -> str:
+    """Only the owner, at the server's terminal, can give someone a role. Owner stays the first enrolled voice."""
+    if action == "list":
+        rows = [f"{p['name']}  {p['role']}  agreed {p['consent_date'][:10]}  last heard {(p['last_seen'] or 'never')[:16]}"
+                for p in voices.persons()]
+        return "\n".join(rows) or "No voices stored. Say \"Mitauri, lern meine Stimme\" in voice mode to start."
+    person = voices.find(name or "")
+    if person is None:
+        raise SystemExit(f"No stored voice called {name}.")
+    if action == "delete":
+        voices.delete(person["id"])
+        return f"Deleted {person['name']}'s voice."
+    if person["role"] == "owner" or role is None:
+        raise SystemExit("Give family or friend for someone other than the owner.")
+    voices.set_role(person["id"], role)
+    return f"{person['name']} is {role} now. They still get a guest's rights, as nobody but the owner gets your data."
 
 
 def review_skills(data_dir, action: str, name: str | None) -> None:

@@ -397,6 +397,33 @@ MITAURI_KOKORO_THREADS=4
 Thorsten is Thorsten-Voice/Kokoro, trained on the CC0 Thorsten-Voice recordings. The weights of both voices are
 Apache-2.0. The German front end (misaki with espeak-ng) is the one they were trained with, and espeak-ng is GPL-3.
 
+### Who is speaking
+
+Mitauri can recognise your voice in voice mode, and only the voices of people who agreed. Say "Mitauri, lern meine
+Stimme": it explains what it stores, waits for your "Ja", asks your name and has you repeat four sentences, about 30
+seconds. Each recording becomes an embedding, 192 numbers from which the voice can't be rebuilt, and is dropped right
+away. "Vergiss meine Stimme" deletes the voice of whoever says it. The first voice becomes the owner; anyone enrolled
+after that is a friend.
+
+Until you've enrolled, nothing changes: every voice counts as yours. After that, a voice Mitauri isn't sure is yours
+is a guest. Guests talk to a separate Claude conversation that starts fresh after 10 minutes without a guest, has no
+memories, and only has the weather, buses and trains, share prices and timers. It can't reach your calendar, notes,
+messages, location or history, can't open the door or set reminders, and a guest's words never go into your history.
+Family and friends are greeted by name but get a guest's rights. Who may do what is decided in one place,
+`permissions.py`, and every tool that's added later is yours alone until it's listed there.
+
+Recognition runs next to speech recognition, so it adds no wait, and uses NeMo TitaNet small (CC BY 4.0) through
+sherpa-onnx, downloaded on first use. It isn't proof of who speaks, as a recording of you would pass, so it only ever
+takes rights away, and the door still needs your fingerprint. To tune it, `speaker_scores.jsonl` keeps each score and
+decision for 60 days, without audio, words or names. It starts strict at 0.60: set `MITAURI_SPEAKER_THRESHOLD` once
+the log shows where your voice lands.
+
+```bash
+uv run mitauri voices                     # who is stored, when they agreed and were last heard
+uv run mitauri voices delete Anna
+uv run mitauri voices role Anna family
+```
+
 ## Update the phone app
 
 After one install by cable, the phone updates itself:

@@ -718,6 +718,67 @@ def test_a_voice_request_is_traced_without_its_audio_or_words_on_disk(tmp_path):
     assert "audio-bytes" not in on_disk and "hallo" not in on_disk and "Tee" not in on_disk
 
 
+def test_a_guest_voice_gets_its_own_claude_no_door_and_no_reminder(tmp_path, monkeypatch):
+    from mitauri.voices import Voices
+    owner_vector = np.eye(192, dtype=np.float32)[0]
+    monkeypatch.setattr(api_module, "only_speech", lambda audio: audio)
+    monkeypatch.setattr(Voices, "embed", lambda self, audio: owner_vector if audio[0] > 0 else np.eye(192, dtype=np.float32)[1])
+    store = Voices(tmp_path)
+    store.add("Alex", "owner", [owner_vector])
+    owner_pcm = (np.r_[1000, np.zeros(48_000)]).astype(np.int16).tobytes()
+    guest_pcm = np.zeros(48_001, dtype=np.int16).tobytes()
+    said = {}
+
+    class Speech(FakeSpeech):
+        def transcribe(self, pcm):
+            return said["text"], "de"
+
+    class Recording(FakeBrain):
+        def __init__(self):
+            self.messages, self.resets = [], 0
+
+        async def stream(self, text, spoken=False):
+            self.messages.append(text)
+            yield "Okay."
+
+        def reset(self):
+            self.resets += 1
+
+    owner_brain, guest_brain = Recording(), Recording()
+
+    async def run():
+        devices = Devices(tmp_path)
+        assert devices.pair(devices.new_code(), PUBLIC_B64, "test")
+        api = Api(owner_brain, "secret", tmp_path, Speech(), voices=store, guest_brain=guest_brain)
+        await api.start(["127.0.0.1"], PORT)
+        try:
+            async with ClientSession() as session:
+                async def speak(text, pcm):
+                    said["text"] = text
+                    response = await session.post(f"{BASE}/voice", data=pcm, headers=signed("POST", "/voice", pcm))
+                    return [json.loads(line) for line in (await response.read()).splitlines()]
+                return {
+                    "guest_chat": await speak("Was steht in meinem Kalender?", guest_pcm),
+                    "guest_door": await speak("Tür auf", guest_pcm),
+                    "guest_reminder": await speak("Erinner mich in 10 Minuten an den Ofen", guest_pcm),
+                    "owner_door": await speak("Tür auf", owner_pcm),
+                    "owner_chat": await speak("Was steht in meinem Kalender?", owner_pcm),
+                }
+        finally:
+            await api.stop()
+
+    heard = asyncio.run(run())
+    assert guest_brain.messages[0] == "[Sprecher: unbekannter Gast, ohne Zugriff auf die Daten deines Nutzers]\nWas steht in meinem Kalender?"
+    assert guest_brain.resets == 1  # the first guest starts a fresh conversation, the next ones within 10 minutes don't
+    assert not any("door" in e for e in heard["guest_door"]) and heard["guest_door"][-1]["reply"] == "Die Tür öffne ich nur für meinen Nutzer."
+    assert Reminders(tmp_path / "reminders.db").pending() == []  # the guest's reminder went to the guests' Claude instead
+    assert "Erinner mich" in guest_brain.messages[1]
+    assert {"door": True} in heard["owner_door"]
+    assert owner_brain.messages == ["[Sprecher: Alex (owner)]\nWas steht in meinem Kalender?"]
+    scores = [json.loads(line)["decision"] for line in (tmp_path / "speaker_scores.jsonl").read_text().splitlines()]
+    assert scores == ["guest", "guest", "guest", "owner", "owner"]
+
+
 def voice_events_for(tmp_path, pieces):
     class Brain(FakeBrain):
         async def stream(self, text, spoken=False):
