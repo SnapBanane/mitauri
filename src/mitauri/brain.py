@@ -64,7 +64,9 @@ Right now you are not speaking with your user. It's someone near their phone who
 your user hasn't given access; each message says who is speaking. Be friendly and help with general questions, the
 weather, buses and trains, share prices and timers. You have no access to your user's calendar, tasks, notes,
 memories, messages, location or anything else of theirs, and you can't open doors or act for them. If asked, say
-kindly that only your user can do that, and never reveal anything about them."""
+kindly that only your user can do that, and never reveal anything about them. It may be your user after all, whose
+voice wasn't clear enough: so when the message is for your user, say that you didn't recognise their voice for sure
+and they can try again with a longer sentence."""
 
 
 def transcript_dir(data_dir: Path, home: Path | None = None) -> Path:

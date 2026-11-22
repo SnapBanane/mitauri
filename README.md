@@ -415,8 +415,10 @@ Family and friends are greeted by name but get a guest's rights. Who may do what
 Recognition runs next to speech recognition, so it adds no wait, and uses NeMo TitaNet small (CC BY 4.0) through
 sherpa-onnx, downloaded on first use. It isn't proof of who speaks, as a recording of you would pass, so it only ever
 takes rights away, and the door still needs your fingerprint. To tune it, `speaker_scores.jsonl` keeps each score and
-decision for 60 days, without audio, words or names. It starts strict at 0.60: set `MITAURI_SPEAKER_THRESHOLD` once
-the log shows where your voice lands.
+decision for 60 days, without audio, words or names. The threshold is 0.45: other voices never scored above 0.38 in
+tests, and short commands of the same voice score about 0.5 to 0.6. Set `MITAURI_SPEAKER_THRESHOLD` once the log
+shows where your voice and others land. When a guest asks for something personal, Mitauri says it didn't recognise
+the voice for sure, so a longer sentence can try again.
 
 ```bash
 uv run mitauri voices                     # who is stored, when they agreed and were last heard

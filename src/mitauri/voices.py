@@ -29,8 +29,10 @@ MODEL = "nemo_en_titanet_small"  # best gap between same and other voices of the
 MODEL_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/{MODEL}.onnx"
 MODEL_SHA256 = "ad4a1802485d8b34c722d2a9d04249662f2ece5d28a7a039063ca22f515a789e"
 SAMPLE_RATE = 16_000
-# Strict to start with: below it, a voice is a guest. The score log is there to tune it after a few weeks.
-THRESHOLD = float(os.environ.get("MITAURI_SPEAKER_THRESHOLD", "0.60"))
+# Below it, a voice is a guest. Measured on the server: other speakers never scored above 0.38 at any length, while
+# the same speaker averaged 0.54 at 1.3 s and 0.61 at 1.8 s, so 0.60 turned the owner's short commands into a guest.
+# The score log is there to tune it further.
+THRESHOLD = float(os.environ.get("MITAURI_SPEAKER_THRESHOLD", "0.45"))
 MIN_SPEECH_SECONDS = 0.5  # shorter than this says too little about a voice, so it's a guest
 SCORE_LOG_DAYS = 60
 CONSENT_SCOPE = "voice mode: recognise who is speaking"
