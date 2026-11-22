@@ -45,21 +45,6 @@ def test_a_big_trace_file_is_read_from_its_end_without_a_broken_first_line(tmp_p
     assert found and found[-1][0]["trace"] == "r49" and all(e[0]["stage"] == "request" for e in found)
 
 
-async def read_events(response, count):
-    """Server-sent events as (name, data), skipping keepalive comments."""
-    found, name, data = [], "message", ""
-    while len(found) < count:
-        line = (await response.content.readline()).decode().rstrip("\n")
-        if line.startswith("event: "):
-            name = line[7:]
-        elif line.startswith("data: "):
-            data = line[6:]
-        elif line == "" and data:
-            found.append((name, json.loads(data)))
-            name, data = "message", ""
-    return found
-
-
 def with_live_api(tmp_path, test):
     token = dashboard.Access(tmp_path).login(dashboard.Access(tmp_path).new_code())
     trace.configure(tmp_path)
@@ -71,9 +56,16 @@ def with_live_api(tmp_path, test):
         await api.start(["127.0.0.1"], PORT)
         try:
             async with ClientSession() as session:
-                return await test(session, {"Cookie": f"{dashboard.COOKIE}={token}"})
+                cookie = {"Cookie": f"{dashboard.COOKIE}={token}"}
+
+                async def ask(after=None):
+                    url = f"{BASE}/dashboard/live" + ("" if after is None else f"?after={after}")
+                    response = await session.get(url, headers=cookie)
+                    return response.status, (await response.json() if response.status == 200 else None)
+
+                return await test(session, ask, api)
         finally:
-            await api.stop()  # also ends open live pages, which must not hold up a restart
+            await api.stop()
 
     try:
         return asyncio.run(asyncio.wait_for(run(), 20))
@@ -83,53 +75,50 @@ def with_live_api(tmp_path, test):
         trace._folder, trace._file, trace._file_day = None, None, None
 
 
-def test_the_live_page_needs_a_login_then_gets_history_and_live_events_with_words(tmp_path):
+async def speak(session):
+    await session.post(f"{BASE}/voice", data=b"audio", headers=signed("POST", "/voice", b"audio"))
+
+
+def test_the_live_page_needs_a_login_then_gets_history_then_live_events_with_words(tmp_path):
     write_traces(tmp_path, date.today(), request_events("earlier", 5.0))
 
-    async def test(session, cookie):
-        assert (await session.get(f"{BASE}/dashboard/live")).status == 401
-        live = await session.get(f"{BASE}/dashboard/live", headers=cookie)
-        assert live.headers["Content-Type"].startswith("text/event-stream")
-        [(name, hello)] = await read_events(live, 1)
-        await session.post(f"{BASE}/voice", data=b"audio", headers=signed("POST", "/voice", b"audio"))
-        events = []
-        while not (events and events[-1]["stage"] == "request" and events[-1]["phase"] == "end"):
-            events += [data for _, data in await read_events(live, 1)]
-        live.close()
-        return name, hello, events
+    async def test(session, ask, api):
+        refused = (await session.get(f"{BASE}/dashboard/live")).status
+        _, first = await ask()
+        await speak(session)
+        _, then = await ask(first["next"])
+        _, nothing_new = await ask(then["next"])
+        return refused, first, then, nothing_new
 
-    name, hello, events = with_live_api(tmp_path, test)
-    assert name == "hello" and hello["threshold"] > 0
-    assert [e[0]["trace"] for e in hello["history"]] == ["earlier"] and "name" not in hello["history"][0][1]
-    assert {e["stage"] for e in events} >= {"request", "audio_received", "stt"}
-    assert any(e.get("text") == "hallo" for e in events)  # words only live
-    saved = (tmp_path / "traces" / f"{date.today().isoformat()}.jsonl").read_text()
-    assert "hallo" not in saved
+    refused, first, then, nothing_new = with_live_api(tmp_path, test)
+    assert refused == 401
+    assert first["threshold"] > 0 and first["events"] == []
+    assert [e[0]["trace"] for e in first["history"]] == ["earlier"] and "name" not in first["history"][0][1]
+    assert "history" not in then and {e["stage"] for e in then["events"]} >= {"request", "audio_received", "stt"}
+    assert any(e.get("text") == "hallo" for e in then["events"])  # words only live
+    assert nothing_new["events"] == [] and nothing_new["next"] == then["next"]
+    assert "hallo" not in (tmp_path / "traces" / f"{date.today().isoformat()}.jsonl").read_text()
 
 
-def test_at_most_three_live_pages_and_closing_one_frees_its_place(tmp_path):
-    async def test(session, cookie):
-        pages = [await session.get(f"{BASE}/dashboard/live", headers=cookie) for _ in range(3)]
-        for page in pages:
-            await read_events(page, 1)
-        fourth = (await session.get(f"{BASE}/dashboard/live", headers=cookie)).status
-        pages[0].close()
-        await asyncio.sleep(1.5)  # the server looks once a second
-        again = await session.get(f"{BASE}/dashboard/live", headers=cookie)
-        return fourth, again.status
+def test_nothing_is_kept_when_no_page_has_asked_for_a_minute(tmp_path):
+    async def test(session, ask, api):
+        _, first = await ask()
+        api._live_viewed_at -= 61  # the page was closed a minute ago
+        await speak(session)
+        kept = len(api._live_events)
+        _, later = await ask(first["next"])
+        return kept, later
 
-    fourth, again = with_live_api(tmp_path, test)
-    assert fourth == 429 and again == 200
+    kept, later = with_live_api(tmp_path, test)
+    assert kept == 0 and later["events"] == []
 
 
-def test_a_page_that_never_reads_doesnt_slow_a_request(tmp_path):
-    async def test(session, cookie):
-        await session.get(f"{BASE}/dashboard/live", headers=cookie)  # opened, never read
-        for _ in range(3):
-            with trace.request("app"):
-                for _ in range(500):
-                    trace.emit("message")
-        response = await session.post(f"{BASE}/voice", data=b"audio", headers=signed("POST", "/voice", b"audio"))
-        return response.status
+def test_a_restarted_server_sends_the_history_again(tmp_path):
+    async def test(session, ask, api):
+        status, body = await ask(999)  # a number from before the restart
+        bad, _ = await ask("x")
+        return status, body, bad
 
-    assert with_live_api(tmp_path, test) == 200
+    status, body, bad = with_live_api(tmp_path, test)
+    assert status == 200 and "history" in body and body["next"] == 0
+    assert bad == 400

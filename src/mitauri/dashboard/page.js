@@ -180,13 +180,16 @@ function render(status) {
   renderProblems(status.problems);
 }
 
-/* Live: who is speaking, and where each request's time goes. It follows /dashboard/live, which sends the last
+/* Live: who is speaking, and where each request's time goes. It follows /dashboard/live, which gives the last
    requests from the trace files first (timings and scores only) and then every event as it happens, with names and
-   what was said. Nothing of that is kept once the tab closes. */
+   what was said. The server drops those a minute after the last page stopped asking. */
 const LIVE_REQUESTS = 30;
 const LIVE_SPEAKERS = 20;
+const LIVE_POLL_MS = 1000;
 const PINNED_MS = 30000;
 let live = null;
+let liveRunning = false;
+let liveNext = -1;
 let threshold = 0.45;
 let selected = null;
 let pinnedAt = 0;
@@ -365,34 +368,47 @@ function drawSoon() {
   }
 }
 
-function startLive() {
-  if (live) return;
-  live = new EventSource("/dashboard/live");
-  live.addEventListener("hello", (message) => {
-    const hello = JSON.parse(message.data);
-    threshold = hello.threshold;
-    requests.clear();
-    speakers.length = 0;
-    for (const events of hello.history) for (const event of events) addEvent(event);
+/* Asked every second rather than streamed: some virus scanners hold a response back until it's complete. */
+async function pollLive() {
+  clearTimeout(live);
+  try {
+    const response = await fetch(`/dashboard/live?after=${liveNext}`);
+    if (response.status === 401) return showLogin();
+    if (!response.ok) throw new Error(String(response.status));
+    const body = await response.json();
+    threshold = body.threshold;
+    if (body.history) {
+      requests.clear();
+      speakers.length = 0;
+      for (const events of body.history) for (const event of events) addEvent(event);
+    }
+    for (const event of body.events) {
+      const isNew = !requests.has(event.trace);
+      addEvent(event);
+      /* A new request takes over the waterfall, unless you clicked one in the last half minute. */
+      if (isNew && event.stage === "request" && Date.now() - pinnedAt > PINNED_MS) selected = event.trace;
+    }
+    liveNext = body.next;
     $("live-state").textContent = "live";
+    $("live-state").className = "dim";
     drawSoon();
-  });
-  live.onmessage = (message) => {
-    const event = JSON.parse(message.data);
-    const isNew = !requests.has(event.trace);
-    addEvent(event);
-    /* A new request takes over the waterfall, unless you clicked one in the last half minute. */
-    if (isNew && event.stage === "request" && Date.now() - pinnedAt > PINNED_MS) selected = event.trace;
-    drawSoon();
-  };
-  live.onerror = () => {
-    $("live-state").textContent = "reconnecting…";
-  };
+  } catch {
+    $("live-state").textContent = "not reaching the server";
+    $("live-state").className = "bad";
+  }
+  if (liveRunning) live = setTimeout(pollLive, LIVE_POLL_MS);
+}
+
+function startLive() {
+  if (liveRunning) return;
+  liveRunning = true;
+  liveNext = -1;
+  pollLive();
 }
 
 function stopLive() {
-  if (live) live.close();
-  live = null;
+  liveRunning = false;
+  clearTimeout(live);
   $("live-state").textContent = "";
 }
 

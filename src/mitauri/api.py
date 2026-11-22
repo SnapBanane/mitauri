@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -60,9 +62,8 @@ GOING_AHEAD = {"ja", "jo", "jap", "ja bitte", "yes", "yep", "ok", "okay", "mach"
 MAX_SPEECH_CHARS = 2_000
 PREPARED_MAX_TAIL_BYTES = 32_000  # 1 s of audio: what the phone may record after preparing, all of it quiet
 PCM_BYTES_PER_SECOND = 32_000  # 16 kHz mono, 16 bit
-MAX_LIVE_VIEWERS = 3
-LIVE_QUEUE_EVENTS = 1000
-LIVE_KEEPALIVE_SECONDS = 15
+LIVE_EVENTS = 2000  # kept in memory for the status page, with words and names, and only while one is open
+LIVE_VIEWER_SECONDS = 60  # a minute after the last page asked, they're dropped
 GUEST_CONVERSATION_SECONDS = 600  # after this long without a guest speaking, the next guest starts a new conversation
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
@@ -173,8 +174,11 @@ class Api:
         self._voices = voices
         self._enrollment = Enrollment(voices) if voices else None
         self._guest_brain = guest_brain  # its own conversation, so a guest never sees the owner's
-        self._live_viewers = 0
-        self._live_tasks: set[asyncio.Task] = set()
+        self._live_events: deque[tuple[int, dict]] = deque(maxlen=LIVE_EVENTS)
+        self._live_lock = threading.Lock()  # events come from the threads that hear and speak too
+        self._live_number = 0
+        self._live_viewed_at = float("-inf")
+        self._stop_live = None
         self._guest_spoke_at = float("-inf")  # the first guest after a start never continues an earlier guest's chat
         self._history = history
         self._presence = presence
@@ -256,13 +260,14 @@ class Api:
         for host in hosts:
             await web.TCPSite(self._runner, host, port).start()
         log.info("Phone connection listening on %s, port %s", ", ".join(hosts), port)
+        self._stop_live = trace.subscribe(self._keep_live_event)
 
     async def stop(self) -> None:
         logging.getLogger().removeHandler(self._errors)
         if self._refresher:
             self._refresher.cancel()
-        for task in list(self._live_tasks):
-            task.cancel()  # an open status page would otherwise hold up a restart for a minute
+        if self._stop_live:
+            self._stop_live()
         if self._runner:
             await self._runner.cleanup()
 
@@ -915,46 +920,34 @@ class Api:
         response.del_cookie(dashboard.COOKIE, path="/dashboard")
         return response
 
-    async def _on_dashboard_live(self, request: web.Request) -> web.StreamResponse:
-        """Every trace event as it happens, after the last requests from the files. Words and names come only live."""
-        if self._live_viewers >= MAX_LIVE_VIEWERS:
-            raise web.HTTPTooManyRequests()
-        self._live_viewers += 1
-        self._live_tasks.add(task := asyncio.current_task())
-        loop = asyncio.get_running_loop()
-        events: asyncio.Queue[dict] = asyncio.Queue(maxsize=LIVE_QUEUE_EVENTS)
+    def _keep_live_event(self, event: dict) -> None:
+        """Holds each trace event for the status page, but only while one is open, as they can hold words and names."""
+        with self._live_lock:
+            if time.monotonic() - self._live_viewed_at > LIVE_VIEWER_SECONDS:
+                self._live_events.clear()
+                return
+            self._live_number += 1
+            self._live_events.append((self._live_number, event))
 
-        def put(event: dict) -> None:
-            if not events.full():  # a viewer that falls behind loses events, the request never waits for it
-                events.put_nowait(event)
+    async def _on_dashboard_live(self, request: web.Request) -> web.Response:
+        """The trace events after ?after=, which the page asks for every second. A stream would be neater, but some
+        virus scanners hold a response back until it's complete, and a stream never is.
 
-        # Events come from the threads that hear and speak too, so they're handed to this loop.
-        stop = trace.subscribe(lambda event: loop.call_soon_threadsafe(put, event))
-        response = web.StreamResponse(headers={**dashboard.HEADERS, "Content-Type": "text/event-stream"})
+        The first ask, without after, gets the last requests from the trace files instead, which hold timings and
+        scores only. So words and names only show for what happens while the page is open."""
         try:
-            await response.prepare(request)
-            history = await asyncio.to_thread(dashboard.recent_traces, self._data_dir)
-            hello = {"threshold": voices_module.THRESHOLD, "history": history}
-            await response.write(f"event: hello\ndata: {json.dumps(hello)}\n\n".encode())
-            quiet = 0
-            # Checked every second, so a closed tab frees its place at once rather than at the next keepalive.
-            while request.transport is not None and not request.transport.is_closing():
-                try:
-                    event = await asyncio.wait_for(events.get(), 1)
-                except TimeoutError:
-                    quiet += 1
-                    if quiet >= LIVE_KEEPALIVE_SECONDS:
-                        quiet = 0
-                        await response.write(b": still here\n\n")
-                    continue
-                await response.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
-        except (ConnectionError, asyncio.CancelledError):
-            pass  # the tab closed
-        finally:
-            stop()
-            self._live_viewers -= 1
-            self._live_tasks.discard(task)
-        return response
+            after = int(request.query.get("after", "-1"))
+        except ValueError:
+            raise web.HTTPBadRequest() from None
+        self._live_viewed_at = time.monotonic()
+        with self._live_lock:
+            events = [event for number, event in self._live_events if number > after] if after >= 0 else []
+            latest = self._live_number
+        body = {"threshold": voices_module.THRESHOLD, "next": latest, "events": events}
+        if after < 0 or after > latest:  # the first ask, or the server restarted since the last one
+            body["history"] = await asyncio.to_thread(dashboard.recent_traces, self._data_dir)
+            body["events"] = []
+        return web.json_response(body, headers=dashboard.HEADERS)
 
     async def _on_dashboard_status(self, _: web.Request) -> web.Response:
         self._viewed_at = time.monotonic()
