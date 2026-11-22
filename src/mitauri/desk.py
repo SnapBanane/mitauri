@@ -355,8 +355,10 @@ def main() -> None:
     directory = folder()
     directory.mkdir(parents=True, exist_ok=True)
     handlers = [RotatingFileHandler(directory / "desk.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")]
-    if sys.stderr is not None:  # pythonw has no console
+    if sys.stderr is not None:
         handlers.append(logging.StreamHandler())
+    else:  # pythonw has no console, and download progress bars would crash writing to it
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
     if args.command == "setup":
         from .listener import setup
