@@ -116,3 +116,33 @@ code { font-family: ui-monospace, monospace; }
   #updated { margin-left: 0; }
   #problems .source { display: none; }
 }
+
+/* Live: who is speaking, and where each request's time goes */
+.speaker-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1.2rem; padding: .4rem 0 .6rem; }
+.speaker-now .who { font-size: 1.6rem; font-weight: 600; }
+.speaker-now .score { font-size: 1.6rem; }
+.speaker-now .meter { flex: 1 1 14rem; height: 14px; align-self: center; }
+.meter { position: relative; height: 8px; min-width: 6rem; background: var(--line); border-radius: 2px; }
+.meter .fill { position: absolute; inset: 0 auto 0 0; background: var(--good); border-radius: 2px; }
+.meter .fill.guest { background: var(--warn); }
+.meter .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--ink); }
+td.meter-cell { width: 40%; vertical-align: middle; }
+#requests tr { cursor: pointer; }
+#requests tr.selected td { background: var(--line); }
+#waterfall { padding: .3rem 0 .8rem; }
+.headline { display: flex; flex-wrap: wrap; gap: .2rem 1.5rem; margin-bottom: .5rem; }
+.headline strong { font-size: 1.25rem; }
+.lane { display: grid; grid-template-columns: minmax(9rem, 14rem) 1fr 4.5rem; gap: .6rem; align-items: center; padding: 1px 0; }
+.lane .label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--dim); }
+.track { position: relative; height: 12px; }
+.track .bar { position: absolute; top: 1px; bottom: 1px; min-width: 2px; background: var(--link); border-radius: 2px; }
+.track .bar.error { background: var(--bad); }
+.track .bar.fallback, .track .bar.refused { background: var(--warn); }
+.track .bar.point { background: var(--ink); width: 2px; top: -2px; bottom: -2px; }
+.said { margin: .5rem 0 0; overflow-wrap: anywhere; }
+.said span { color: var(--dim); }
+
+@media (max-width: 40rem) {
+  .lane { grid-template-columns: 7rem 1fr 3.5rem; gap: .4rem; }
+  td.meter-cell { width: 30%; }
+}

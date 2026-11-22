@@ -29,6 +29,22 @@
     <ul id="issues"></ul>
   </section>
   <section class="wide">
+    <h2>Who is speaking <span id="live-state" class="dim"></span></h2>
+    <div id="speaker-now" class="speaker-now"></div>
+    <table>
+      <tbody id="speakers"></tbody>
+    </table>
+    <p class="note">Names and what was said only show while this page is open. The saved traces keep the score and role only.</p>
+  </section>
+  <section class="wide">
+    <h2>Requests</h2>
+    <div id="waterfall"></div>
+    <table>
+      <thead><tr><th>Time</th><th>From</th><th>Speaker</th><th class="n">First audio</th><th class="n">Total</th><th>Status</th></tr></thead>
+      <tbody id="requests"></tbody>
+    </table>
+  </section>
+  <section class="wide">
     <h2>Distance to sensors</h2>
     <table>
       <thead><tr><th>Sensor</th><th>Device</th><th>State</th><th class="n">Distance</th><th class="n">Heard</th></tr></thead>

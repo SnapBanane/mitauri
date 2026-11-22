@@ -27,6 +27,7 @@ from .skills import Skills
 from .style import StyleLearner
 from .config import API_PORT, LOCATION_TIMEOUT_SECONDS, load_token  # noqa: F401
 from .speech import WAITING, only_speech
+from . import voices as voices_module
 from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker, typed_reply
 
 PORT = API_PORT
@@ -59,6 +60,9 @@ GOING_AHEAD = {"ja", "jo", "jap", "ja bitte", "yes", "yep", "ok", "okay", "mach"
 MAX_SPEECH_CHARS = 2_000
 PREPARED_MAX_TAIL_BYTES = 32_000  # 1 s of audio: what the phone may record after preparing, all of it quiet
 PCM_BYTES_PER_SECOND = 32_000  # 16 kHz mono, 16 bit
+MAX_LIVE_VIEWERS = 3
+LIVE_QUEUE_EVENTS = 1000
+LIVE_KEEPALIVE_SECONDS = 15
 GUEST_CONVERSATION_SECONDS = 600  # after this long without a guest speaking, the next guest starts a new conversation
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
@@ -169,6 +173,8 @@ class Api:
         self._voices = voices
         self._enrollment = Enrollment(voices) if voices else None
         self._guest_brain = guest_brain  # its own conversation, so a guest never sees the owner's
+        self._live_viewers = 0
+        self._live_tasks: set[asyncio.Task] = set()
         self._guest_spoke_at = float("-inf")  # the first guest after a start never continues an earlier guest's chat
         self._history = history
         self._presence = presence
@@ -243,6 +249,7 @@ class Api:
         app.router.add_post("/dashboard/login", self._on_dashboard_login)
         app.router.add_post("/dashboard/logout", self._on_dashboard_logout)
         app.router.add_get("/dashboard/status", self._on_dashboard_status)
+        app.router.add_get("/dashboard/live", self._on_dashboard_live)
         logging.getLogger().addHandler(self._errors)
         self._runner = web.AppRunner(app, access_log=None)  # who asked what is nobody's log's business
         await self._runner.setup()
@@ -254,6 +261,8 @@ class Api:
         logging.getLogger().removeHandler(self._errors)
         if self._refresher:
             self._refresher.cancel()
+        for task in list(self._live_tasks):
+            task.cancel()  # an open status page would otherwise hold up a restart for a minute
         if self._runner:
             await self._runner.cleanup()
 
@@ -904,6 +913,47 @@ class Api:
         self._dashboard.logout(request.cookies[dashboard.COOKIE])
         response = web.json_response({"ok": True}, headers=dashboard.HEADERS)
         response.del_cookie(dashboard.COOKIE, path="/dashboard")
+        return response
+
+    async def _on_dashboard_live(self, request: web.Request) -> web.StreamResponse:
+        """Every trace event as it happens, after the last requests from the files. Words and names come only live."""
+        if self._live_viewers >= MAX_LIVE_VIEWERS:
+            raise web.HTTPTooManyRequests()
+        self._live_viewers += 1
+        self._live_tasks.add(task := asyncio.current_task())
+        loop = asyncio.get_running_loop()
+        events: asyncio.Queue[dict] = asyncio.Queue(maxsize=LIVE_QUEUE_EVENTS)
+
+        def put(event: dict) -> None:
+            if not events.full():  # a viewer that falls behind loses events, the request never waits for it
+                events.put_nowait(event)
+
+        # Events come from the threads that hear and speak too, so they're handed to this loop.
+        stop = trace.subscribe(lambda event: loop.call_soon_threadsafe(put, event))
+        response = web.StreamResponse(headers={**dashboard.HEADERS, "Content-Type": "text/event-stream"})
+        try:
+            await response.prepare(request)
+            history = await asyncio.to_thread(dashboard.recent_traces, self._data_dir)
+            hello = {"threshold": voices_module.THRESHOLD, "history": history}
+            await response.write(f"event: hello\ndata: {json.dumps(hello)}\n\n".encode())
+            quiet = 0
+            # Checked every second, so a closed tab frees its place at once rather than at the next keepalive.
+            while request.transport is not None and not request.transport.is_closing():
+                try:
+                    event = await asyncio.wait_for(events.get(), 1)
+                except TimeoutError:
+                    quiet += 1
+                    if quiet >= LIVE_KEEPALIVE_SECONDS:
+                        quiet = 0
+                        await response.write(b": still here\n\n")
+                    continue
+                await response.write(f"data: {json.dumps(event, ensure_ascii=False)}\n\n".encode())
+        except (ConnectionError, asyncio.CancelledError):
+            pass  # the tab closed
+        finally:
+            stop()
+            self._live_viewers -= 1
+            self._live_tasks.discard(task)
         return response
 
     async def _on_dashboard_status(self, _: web.Request) -> web.Response:

@@ -9,6 +9,7 @@ import secrets
 import shutil
 import time
 from collections import deque
+from datetime import date, timedelta
 from pathlib import Path
 
 CODE_LIFETIME_SECONDS = 600
@@ -197,3 +198,33 @@ def needs_attention(status: dict) -> list[str]:
     if server.get("discord") is False:
         issues.append("The Discord bot isn't connected.")
     return issues
+
+
+LIVE_HISTORY_REQUESTS = 30
+LIVE_TAIL_BYTES = 512 * 1024
+
+
+def recent_traces(data_dir: Path, today: date | None = None, limit: int = LIVE_HISTORY_REQUESTS) -> list[list[dict]]:
+    """The last requests from the trace files, oldest first, each as its events. They hold timings and scores only,
+    never words or names, so the live page fills in those only for what happens while it's open."""
+    today = today or date.today()
+    lines: list[str] = []
+    for day in (today - timedelta(days=1), today):
+        path = data_dir / "traces" / f"{day.isoformat()}.jsonl"
+        if path.exists():
+            with path.open("rb") as file:
+                start = max(0, path.stat().st_size - LIVE_TAIL_BYTES)
+                file.seek(start)
+                read = file.read().decode(errors="replace").splitlines()
+                lines += read[1:] if start else read  # reading from the middle, the first line may be cut in half
+    requests: dict[str, list[dict]] = {}
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("stage") == "request" and event.get("phase") == "start":
+            requests[event["trace"]] = [event]
+        elif event.get("trace") in requests:
+            requests[event["trace"]].append(event)
+    return list(requests.values())[-limit:]

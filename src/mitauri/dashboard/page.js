@@ -180,8 +180,225 @@ function render(status) {
   renderProblems(status.problems);
 }
 
+/* Live: who is speaking, and where each request's time goes. It follows /dashboard/live, which sends the last
+   requests from the trace files first (timings and scores only) and then every event as it happens, with names and
+   what was said. Nothing of that is kept once the tab closes. */
+const LIVE_REQUESTS = 30;
+const LIVE_SPEAKERS = 20;
+const PINNED_MS = 30000;
+let live = null;
+let threshold = 0.45;
+let selected = null;
+let pinnedAt = 0;
+let drawing = false;
+const requests = new Map();
+const speakers = [];
+
+const STAGES = {
+  audio_received: "Audio received", stt: "Speech to text", speaker_id: "Speaker ID", voices: "Voice profile",
+  instant: "Instant answer", door: "Door", brain: "Claude", brain_first_words: "First words", tool: "Tool",
+  tts: "Voice", first_audio: "First audio", delivery: "Delivery", message: "Message", photo: "Photo", stopped: "Stopped",
+};
+const ROLES = { owner: "owner", family: "family", friend: "friend", guest: "unknown guest" };
+
+function seconds(ms) {
+  return ms === undefined || ms === null ? "–" : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`;
+}
+
+function meter(score) {
+  const box = node("div", null, "meter");
+  const fill = node("div", null, score !== null && score !== undefined && score >= threshold ? "fill" : "fill guest");
+  fill.style.width = `${Math.max(0, Math.min(1, score || 0)) * 100}%`;
+  const mark = node("div", null, "mark");
+  mark.style.left = `${threshold * 100}%`;
+  mark.title = `threshold ${threshold}`;
+  box.append(fill, mark);
+  return box;
+}
+
+function speakerName(speaker) {
+  if (!speaker) return "";
+  return speaker.name ? `${speaker.name} (${ROLES[speaker.role] || speaker.role})` : ROLES[speaker.role] || speaker.role;
+}
+
+function addEvent(event) {
+  let request = requests.get(event.trace);
+  if (!request) {
+    request = { id: event.trace, source: event.source, start: event.time, events: [], speaker: null };
+    requests.set(event.trace, request);
+    while (requests.size > LIVE_REQUESTS) requests.delete(requests.keys().next().value);
+  }
+  request.events.push(event);
+  if (event.stage === "request") {
+    if (event.phase === "start") request.start = event.time;
+    else request.end = event;
+    request.via = event.via || request.via;
+  }
+  if (event.stage === "first_audio") request.firstAudio = event.ms;
+  if (event.text !== undefined) {
+    if (event.stage === "stt" || event.stage === "message" || event.stage === "photo") request.heard = event.text;
+    if (event.stage === "delivery") request.reply = event.text;
+  }
+  if (event.stage === "speaker_id" && event.phase === "end") {
+    request.speaker = { role: event.role, score: event.score, name: event.name, time: event.time };
+    speakers.push(request.speaker);
+    while (speakers.length > LIVE_SPEAKERS) speakers.shift();
+  }
+  return request;
+}
+
+/* Pairs each start with its end, so every stage becomes one bar, and the rest become points in time. */
+function lanes(request) {
+  const open = new Map();
+  const result = [];
+  for (const event of request.events) {
+    if (event.stage === "request") continue;
+    const key = event.stage + (event.tool ? ":" + event.tool : "");
+    const offset = (event.time - request.start) * 1000;
+    if (event.phase === "start") {
+      open.set(key, [...(open.get(key) || []), { offset, event }]);
+    } else if (event.phase === "end") {
+      const started = (open.get(key) || []).shift();
+      const begin = started ? started.offset : offset - (event.ms || 0);
+      result.push({ event, offset: begin, ms: event.ms || 0 });
+    } else {
+      result.push({ event, offset, point: true });
+    }
+  }
+  for (const pending of open.values()) {
+    for (const started of pending) result.push({ event: started.event, offset: started.offset, running: true });
+  }
+  return result.sort((a, b) => a.offset - b.offset);
+}
+
+function laneLabel(event) {
+  const name = STAGES[event.stage] || event.stage;
+  if (event.stage === "tool") return `${name}: ${event.tool}`;
+  if (event.stage === "stt" && event.engine) return `${name} (${event.engine}${event.prepared ? ", early" : ""})`;
+  if (event.stage === "tts" && event.engine) return `${name} (${event.engine}${event.cached ? ", cached" : ""}${event.fallback ? ", fallback" : ""})`;
+  if (event.stage === "speaker_id" && event.score !== undefined && event.score !== null) return `${name} ${event.score.toFixed(2)}`;
+  if (event.stage === "delivery" && event.kind) return `${name} (${event.kind})`;
+  return name;
+}
+
+function renderWaterfall(request) {
+  const box = $("waterfall");
+  if (!request) return box.replaceChildren(node("p", "No requests yet. Ask Mitauri something.", "dim"));
+  const items = lanes(request);
+  const total = request.end ? request.end.ms : Math.max(1, ...items.map((i) => i.offset + (i.ms || 0)), (Date.now() / 1000 - request.start) * 1000);
+  const firstWords = request.events.find((e) => e.stage === "brain_first_words");
+  const headline = node("div", null, "headline");
+  const fact = (label, value) => {
+    const span = node("span", `${label} `);
+    span.append(node("strong", value));
+    return span;
+  };
+  headline.append(fact("Total", request.end ? seconds(total) : "running"), fact("First audio", seconds(request.firstAudio)));
+  if (firstWords) headline.append(fact("Claude's first words", seconds(firstWords.ms)));
+  if (request.speaker) headline.append(fact("Speaker", speakerName(request.speaker)));
+  const rows = items.map((item) => {
+    const lane = node("div", null, "lane");
+    const track = node("div", null, "track");
+    const bar = node("div", null, `bar ${item.point ? "point" : ""} ${item.event.status || ""}`);
+    bar.style.left = `${Math.min(100, item.offset / total * 100)}%`;
+    if (!item.point) bar.style.width = `${Math.max(0.4, (item.running ? total - item.offset : item.ms) / total * 100)}%`;
+    bar.title = `${laneLabel(item.event)}: starts at ${seconds(item.offset)}${item.point ? "" : `, takes ${seconds(item.ms)}`}`;
+    track.append(bar);
+    const value = item.point ? `at ${seconds(item.offset)}` : item.running ? "running" : seconds(item.ms);
+    lane.append(node("span", laneLabel(item.event), "label"), track, node("span", value, "n"));
+    return lane;
+  });
+  const said = [];
+  if (request.heard) said.push(saidLine("Heard", request.heard));
+  if (request.reply) said.push(saidLine("Answered", request.reply));
+  box.replaceChildren(headline, ...rows, ...said);
+}
+
+function saidLine(label, text) {
+  const line = node("p", null, "said");
+  line.append(node("span", `${label}: `), document.createTextNode(text));
+  return line;
+}
+
+function renderLive() {
+  drawing = false;
+  const latest = speakers[speakers.length - 1];
+  const now = $("speaker-now");
+  if (latest) {
+    const score = latest.score === null || latest.score === undefined ? "too short" : latest.score.toFixed(2);
+    now.replaceChildren(node("span", speakerName(latest), `who ${latest.role === "guest" ? "warn" : "good"}`),
+      node("span", score, "score"), meter(latest.score), node("span", `threshold ${threshold}`, "dim"));
+  } else {
+    now.replaceChildren(node("span", "Nobody has spoken yet.", "dim"));
+  }
+  $("speakers").replaceChildren(...[...speakers].reverse().map((speaker) => {
+    const row = node("tr");
+    const bar = node("td", null, "meter-cell");
+    bar.append(meter(speaker.score));
+    row.append(node("td", clock(speaker.time), "time"), node("td", speakerName(speaker)),
+      node("td", speaker.score === null || speaker.score === undefined ? "too short" : speaker.score.toFixed(2), "n"), bar);
+    return row;
+  }));
+  const newest = [...requests.values()].reverse();
+  if (!requests.has(selected)) selected = newest.length ? newest[0].id : null;
+  $("requests").replaceChildren(...newest.map((request) => {
+    const row = node("tr", null, request.id === selected ? "selected" : "");
+    const status = request.end ? request.end.status : "running";
+    const from = request.via ? `${request.source} (${request.via})` : request.source;
+    row.append(node("td", clock(request.start), "time"), node("td", from + (request.end && request.end.job ? `: ${request.end.job}` : "")),
+      node("td", speakerName(request.speaker)), node("td", seconds(request.firstAudio), "n"),
+      node("td", request.end ? seconds(request.end.ms) : "…", "n"), node("td", status, status === "ok" ? "good" : status === "running" ? "dim" : "bad"));
+    row.addEventListener("click", () => {
+      selected = request.id;
+      pinnedAt = Date.now();
+      renderLive();
+    });
+    return row;
+  }));
+  renderWaterfall(requests.get(selected));
+}
+
+function drawSoon() {
+  if (!drawing) {
+    drawing = true;
+    requestAnimationFrame(renderLive);
+  }
+}
+
+function startLive() {
+  if (live) return;
+  live = new EventSource("/dashboard/live");
+  live.addEventListener("hello", (message) => {
+    const hello = JSON.parse(message.data);
+    threshold = hello.threshold;
+    requests.clear();
+    speakers.length = 0;
+    for (const events of hello.history) for (const event of events) addEvent(event);
+    $("live-state").textContent = "live";
+    drawSoon();
+  });
+  live.onmessage = (message) => {
+    const event = JSON.parse(message.data);
+    const isNew = !requests.has(event.trace);
+    addEvent(event);
+    /* A new request takes over the waterfall, unless you clicked one in the last half minute. */
+    if (isNew && event.stage === "request" && Date.now() - pinnedAt > PINNED_MS) selected = event.trace;
+    drawSoon();
+  };
+  live.onerror = () => {
+    $("live-state").textContent = "reconnecting…";
+  };
+}
+
+function stopLive() {
+  if (live) live.close();
+  live = null;
+  $("live-state").textContent = "";
+}
+
 function showLogin() {
   signedIn = false;
+  stopLive();
   clearTimeout(timer);
   $("status").hidden = true;
   $("logout").hidden = true;
@@ -198,6 +415,7 @@ async function poll() {
     if (!response.ok) throw new Error(String(response.status));
     render(await response.json());
     signedIn = true;
+    startLive();
     lastGood = Date.now();
     $("login").hidden = true;
     $("status").hidden = false;
@@ -246,8 +464,12 @@ $("logout").addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearTimeout(timer);
-  else if (signedIn) poll();
+  if (document.hidden) {
+    clearTimeout(timer);
+    stopLive();
+  } else if (signedIn) {
+    poll();
+  }
 });
 
 /* The code in the link sits after the #, so it's never sent in a URL or kept in the address bar. */

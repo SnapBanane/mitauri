@@ -325,6 +325,13 @@ so Groq stays.
 A read-only page showing how far the phone and laptop are from each sensor, the phone's location, the watch's battery,
 server health and recent errors. It refreshes every 5 seconds and needs nothing installed.
 
+At the top it follows Mitauri live. "Who is speaking" shows each voice's score against the threshold, with the name
+when it's a stored voice. "Requests" lists the last 30, and a click shows where one's time went: a bar per stage, from
+the audio arriving through speech recognition, speaker recognition, Claude and every tool it used, each spoken sentence
+and the delivery, with the total and the time to the first audio on top. The newest request opens by itself unless
+you picked one. The page first gets the last requests from the trace files, which hold timings and scores only, so
+names and what was said only show for what happens while it's open. At most three pages can follow at once.
+
 ```bash
 uv run mitauri dashboard           # prints a link that works once, within 10 minutes
 uv run mitauri dashboard --revoke  # signs out every browser
