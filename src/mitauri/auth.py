@@ -52,10 +52,15 @@ class Devices:
         """The name of a report-only device, or None for a full device such as the phone."""
         return self.all().get(device, {}).get("listener")
 
-    def new_code(self, listener: str | None = None) -> str:
+    def is_desk(self, device: str) -> bool:
+        """A computer that only talks to Mitauri by voice, through /voice."""
+        return bool(self.all().get(device, {}).get("desk"))
+
+    def new_code(self, listener: str | None = None, desk: bool = False) -> str:
         """Creates a one-time code. Only its hash is stored, and a new code replaces any old one.
 
-        A listener code makes a report-only device. The server decides this, whatever the device asks for.
+        A listener code makes a report-only device, a desk code a voice-only one. The server decides this, whatever
+        the device asks for.
         """
         raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(10))
         self._code_file.write_text(json.dumps({
@@ -63,6 +68,7 @@ class Devices:
             "expires": time.time() + PAIR_CODE_LIFETIME_SECONDS,
             "attempts": 0,
             "listener": listener,
+            "desk": desk,
         }))
         return f"{raw[:5]}-{raw[5:]}"
 
@@ -92,6 +98,8 @@ class Devices:
         devices[device] = {"key": public_key_b64, "name": name[:60], "added": int(time.time())}
         if state.get("listener"):
             devices[device]["listener"] = state["listener"]
+        if state.get("desk"):
+            devices[device]["desk"] = True
         self._save(devices)
         return device
 

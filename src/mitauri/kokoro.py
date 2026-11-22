@@ -64,9 +64,10 @@ class KokoroVoice:
             raise FileNotFoundError(f"No Kokoro voice {voice} in {folder}")
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # no busy threads between sentences
         self._session = ort.InferenceSession(str(model), options, providers=["CPUExecutionProvider"])
         self._pack = np.fromfile(pack, dtype=np.float32).reshape(MAX_TOKENS, 256)
-        self._vocab = json.loads((folder / "config.json").read_text())["vocab"]
+        self._vocab = json.loads((folder / "config.json").read_text(encoding="utf-8"))["vocab"]  # IPA, also on Windows
         self._normalize = de.normalize_text_de
         self._g2p = de.DEG2P()
 

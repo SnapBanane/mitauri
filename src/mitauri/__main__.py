@@ -36,6 +36,7 @@ def main() -> None:
     commands.add_parser("pair", help="show the details to enter in the phone app")
     pair_listener = commands.add_parser("pair-listener", help="show the command that connects a report-only computer")
     pair_listener.add_argument("name", help="what this computer is called in presence answers, such as laptop")
+    commands.add_parser("pair-desk", help="show the command that connects a computer for always-on voice")
     dashboard_command = commands.add_parser("dashboard", help="show a one-time link to the status page")
     dashboard_command.add_argument("--revoke", action="store_true", help="sign out every browser instead")
     commands.add_parser("devices", help="list paired devices")
@@ -87,6 +88,14 @@ def main() -> None:
             raise SystemExit("Use a short lowercase name other than phone.")
         print(f"On that computer, within 10 minutes, with the server running:\n"
               f"uv run mitauri-listener setup {host} {Devices(config.data_dir).new_code(listener=args.name)}")
+        return
+
+    if args.command == "pair-desk":
+        host = os.environ.get("MITAURI_API_HOST")
+        if not host:
+            raise SystemExit("Set MITAURI_API_HOST in secrets.env to this device's Tailscale address first.")
+        print(f"On that computer, within 10 minutes, with the server running:\n"
+              f"mitauri-desk setup {host} {Devices(config.data_dir).new_code(desk=True)}")
         return
 
     if args.command == "dashboard":

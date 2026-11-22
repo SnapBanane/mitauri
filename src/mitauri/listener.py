@@ -60,14 +60,15 @@ def note_sighting(heard: dict[str, int], data: bytes | None, rssi: int) -> None:
         heard[data.hex()] = rssi
 
 
-def setup(server: str, code: str, directory: Path) -> str:
+def setup(server: str, code: str, directory: Path, name: str = "listener") -> str:
+    """Pairs this computer with its own key. The desk voice client uses this too."""
     if not is_on_tailnet(server):
-        raise SystemExit("Use the server's Tailscale address, as reports aren't encrypted without it.")
+        raise SystemExit("Use the server's Tailscale address, as nothing else is encrypted.")
     key = ec.generate_private_key(ec.SECP256R1())
     public = key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
-    body = json.dumps({"code": code, "public_key": base64.b64encode(public).decode(), "name": "listener"}).encode()
+    body = json.dumps({"code": code, "public_key": base64.b64encode(public).decode(), "name": name}).encode()
     try:
         with urlopen(Request(f"http://{server}:{API_PORT}/pair", data=body), timeout=REQUEST_TIMEOUT_SECONDS) as response:
             device = json.load(response)["device"]

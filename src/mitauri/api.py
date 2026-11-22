@@ -102,7 +102,7 @@ class _PhoneStream:
 def is_door_command(text: str) -> bool:
     """Only these exact phrases count. Opening is logged under the user's name, so nothing is guessed."""
     words = re.sub(r"[^\wäöüß ]", "", text.lower()).split()
-    words = [w for w in words if w not in ("mitauri", "bitte", "hey", "please")]
+    words = [w for w in words if w not in ("mitauri", "jarvis", "bitte", "hey", "please")]
     return " ".join(words) in DOOR_COMMANDS
 
 
@@ -271,6 +271,8 @@ class Api:
             self._reject(address)
         if self._devices.listener_name(device) and request.path != "/presence-report":
             self._reject(address)
+        if self._devices.is_desk(device) and request.path != "/voice":
+            self._reject(address)  # a desk computer can speak with Mitauri and nothing else
         request[DEVICE] = device
         return await handler(request)
 
@@ -583,8 +585,10 @@ class Api:
             return text
         return "[Answered directly before this message, for context only:\n" + "\n".join(notes) + "]\n" + text
 
-    async def _voice_event(self, phrase: str, language: str) -> dict:
+    async def _voice_event(self, phrase: str, language: str, speak: bool = True) -> dict:
         event = {"sentence": phrase}
+        if not speak:
+            return event  # the computer that asked speaks the sentence itself
         try:
             audio = await asyncio.to_thread(self._speech.synthesize, phrase, language)
             event["audio"] = base64.b64encode(audio).decode()
@@ -631,6 +635,9 @@ class Api:
 
     async def _voice(self, request: web.Request) -> web.StreamResponse:
         started = time.monotonic()
+        # A desk computer has its own, faster voice, so it gets the sentences without audio.
+        speak = request.headers.get("X-Mitauri-Voice") != "client"
+        desk = self._devices.is_desk(request[DEVICE])
         pcm = await request.read()
         # Only how much audio came, never the audio itself.
         trace.emit("audio_received", bytes=len(pcm), seconds=round(len(pcm) / PCM_BYTES_PER_SECOND, 2))
@@ -639,7 +646,7 @@ class Api:
         speaker, speech_seconds = await self._who(pcm)
         transcript, language = await hearing
         if current := trace.current():
-            current.details["speaker"] = speaker.role
+            current.details.update(speaker=speaker.role, via="desk" if desk else "phone")
         heard = time.monotonic() - started
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await response.prepare(request)
@@ -652,9 +659,12 @@ class Api:
         elif transcript and self._enrollment and (answer := self._enrollment.handle(transcript, speaker, speech_seconds)):
             trace.emit("voices")  # enrolling or forgetting a voice, never through Claude
             reply = answer
-            await phone.send(await self._voice_event(answer, "de"))
+            await phone.send(await self._voice_event(answer, "de", speak))
         elif is_door_command(transcript) and modules.is_enabled(self._data_dir, "door"):
-            if permissions.allows(speaker.role, "door"):
+            if desk:
+                reply = "Die Tür öffne ich nur über dein Handy, weil es deinen Fingerabdruck braucht."
+                await phone.send(await self._voice_event(reply, "de", speak))
+            elif permissions.allows(speaker.role, "door"):
                 record(self._data_dir, "door_command", via="voice")
                 trace.emit("door")
                 await phone.send({"door": True})
@@ -662,17 +672,17 @@ class Api:
                 record(self._data_dir, "door_refused", via="voice")
                 trace.emit("door", status="refused")
                 reply = "Die Tür öffne ich nur für meinen Nutzer."
-                await phone.send(await self._voice_event(reply, "de"))
+                await phone.send(await self._voice_event(reply, "de", speak))
         elif transcript and (answer := await self._instant_reply(transcript, speaker)):
             trace.emit("instant")
             reply = answer[0]
-            await phone.send(await self._voice_event(*answer))
+            await phone.send(await self._voice_event(*answer, speak))
             log.info("Voice timing: heard in %.2f s, answered instantly at %.2f s", heard, time.monotonic() - started)
         elif transcript:
             splitter = SentenceSplitter()
             phrases: asyncio.Queue[str | None] = asyncio.Queue()
             # Voices are made while Claude is still writing, and travel with the text to save a second request.
-            voicing = asyncio.create_task(self._send_voices(phone, phrases, language))
+            voicing = asyncio.create_task(self._send_voices(phone, phrases, language, speak))
             first_words = None
             brain, message = self._brain_for(speaker, transcript)
             # Speech never gets a send permission, as a recognised voice is still no proof, so nobody nearby can send as the user.
@@ -744,11 +754,11 @@ class Api:
         self._guest_spoke_at = time.monotonic()
         return self._guest_brain, f"[Sprecher: {speaker.label()}, ohne Zugriff auf die Daten deines Nutzers]\n{transcript}"
 
-    async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str) -> None:
+    async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str, speak: bool = True) -> None:
         first = True
         while (phrase := await phrases.get()) is not None:
             if phone.is_open:
-                event = await self._voice_event(phrase, language)
+                event = await self._voice_event(phrase, language, speak)
                 await phone.send(event)
                 if first and "audio" in event and (current := trace.current()):
                     first = False

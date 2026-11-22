@@ -294,6 +294,30 @@ things to the watch. Treat what it shows as unverified, and only turn on apps yo
 password and code apps are always blocked, and code-looking messages are hidden. `src/mitauri/watch.py` is the laptop's
 client and the protocol reference, and `WatchProtocol.kt` is its port. Both are tested against the same captured frames.
 
+## Jarvis at the desk
+
+A Windows computer can listen all the time: say "Hey Jarvis", or "Jarvis" anywhere in a sentence ("Wie wird das
+Wetter, Jarvis?"), and it answers through its own speakers. Two small wake-word models listen on one thread at low
+priority, about 3 % of one core and nothing on the GPU: openWakeWord's "Hey Jarvis" and a sherpa-onnx keyword spotter
+for "Jarvis" alone. Until one of them fires, no audio leaves the computer, and the last 5 seconds only live in memory
+so a sentence ending in "Jarvis" is heard whole. Then the recording goes to the server, which hears it with Groq and
+recognises the speaker like the phone's, and sends the reply back as text. The computer speaks it with Kokoro, about
+0.4 s a sentence on 8 cores, while the next sentence is still being written. Answers mute the wake words, so Mitauri
+can't wake itself. The door stays on the phone, as it needs the fingerprint.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-desk.ps1   # also after updates
+uv run mitauri pair-desk                                             # on the server, then the printed command here
+mitauri-desk devices                                                 # names for settings.json
+mitauri-desk say                                                     # checks the speaker
+```
+
+`%LOCALAPPDATA%\mitauri-desk\settings.json` picks the microphone and speaker by part of their name, Kokoro's voice and
+speed, and how eager the wake words are. The computer gets its own key, which may only use `/voice`. The wake-word
+models are CC BY-NC-SA 4.0 (openWakeWord) and Apache-2.0 (sherpa-onnx), fine for personal use. Local speech recognition
+on an RTX 3060 Ti was only 0.04 s faster than Groq for short commands but held 1.1 GB of video memory all the time,
+so Groq stays.
+
 ## Status page
 
 A read-only page showing how far the phone and laptop are from each sensor, the phone's location, the watch's battery,
