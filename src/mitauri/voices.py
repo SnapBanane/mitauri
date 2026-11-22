@@ -205,8 +205,21 @@ def _download(path: Path) -> None:
 
 # Enrolling and forgetting by voice. Claude isn't involved, so nothing it reads can enroll or delete anyone.
 
-LEARN = re.compile(r"\blerne? meine stimme\b", re.IGNORECASE)
-FORGET = re.compile(r"\bvergiss meine stimme\b", re.IGNORECASE)
+LEARN = re.compile(r"\blern(?:e|')?\s+meine\s+stimme\b|\bmeine\s+stimme\s+(?:zu\s+)?(?:lernen|kennen\s?lernen|speichern)\b",
+                   re.IGNORECASE)
+FORGET = re.compile(r"\bvergiss\s+meine\s+stimme\b|\blösch(?:e|')?\s+meine\s+stimme\b|\bmeine\s+stimme\s+(?:vergessen|löschen)\b",
+                    re.IGNORECASE)
+TYPED_LEARN = ("Deine Stimme lerne ich im Sprachmodus, weil ich sie dafür hören muss. Öffne ihn und sag: "
+               "„Mitauri, lern meine Stimme.“")
+TYPED_FORGET = ("Sag das bitte im Sprachmodus: „Vergiss meine Stimme.“ Dann weiß ich, wessen Stimme ich löschen soll. "
+                "Auf dem Server geht es auch mit: mitauri voices delete NAME")
+
+
+def typed_reply(text: str) -> str | None:
+    """Typed text can't enroll or delete a voice, as it says nothing about whose voice it is. This says how instead."""
+    if FORGET.search(text):
+        return TYPED_FORGET
+    return TYPED_LEARN if LEARN.search(text) else None
 YES = {"ja", "ja bitte", "ja klar", "klar", "einverstanden", "okay", "ok", "ja einverstanden", "ja gerne", "gerne"}
 SENTENCES = [
     "Heute ist ein schöner Tag, und ich möchte später noch eine Runde spazieren gehen.",

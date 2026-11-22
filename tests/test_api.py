@@ -167,6 +167,28 @@ def connect(session):
     return session.ws_connect(f"{BASE}/ws", headers=signed("GET", "/ws"))
 
 
+def test_typing_learn_my_voice_explains_voice_mode_instead_of_asking_claude(tmp_path):
+    from mitauri.voices import TYPED_LEARN, Voices
+
+    async def run():
+        devices = Devices(tmp_path)
+        assert devices.pair(devices.new_code(), PUBLIC_B64, "test")
+        api = Api(FakeBrain(), "secret", tmp_path, FakeSpeech(), voices=Voices(tmp_path), guest_brain=FakeBrain())
+        await api.start(["127.0.0.1"], PORT)
+        try:
+            async with ClientSession() as session, connect(session) as socket:
+                await socket.send_json({"type": "message", "id": "1", "text": "lern meine stimme"})
+                first = await socket.receive_json()
+                await socket.send_json({"type": "message", "id": "2", "text": "hi"})
+                return first, await socket.receive_json()
+        finally:
+            await api.stop()
+
+    first, second = asyncio.run(run())
+    assert first == {"type": "reply", "id": "1", "text": TYPED_LEARN}  # FakeBrain would have said "echo ..."
+    assert second["text"] == "echo hi"
+
+
 def test_message_gets_reply_and_errors_are_reported(tmp_path):
     async def test(session):
         async with connect(session) as socket:

@@ -159,6 +159,21 @@ def test_the_cli_lists_deletes_and_sets_roles_but_never_makes_an_owner(store):
         manage_voices(store, "delete", "Anna", None)
 
 
+@pytest.mark.parametrize("text", ["Mitauri, lern meine Stimme", "Lerne meine Stimme.", "lern' meine Stimme",
+                                  "Kannst du meine Stimme lernen?", "Du sollst meine Stimme kennenlernen"])
+def test_the_ways_of_asking_to_learn_a_voice(text):
+    assert voices_module.LEARN.search(text) and voices_module.typed_reply(text) == voices_module.TYPED_LEARN
+
+
+@pytest.mark.parametrize("text", ["Vergiss meine Stimme", "Lösch meine Stimme", "bitte meine Stimme löschen"])
+def test_the_ways_of_asking_to_forget_a_voice(text):
+    assert voices_module.typed_reply(text) == voices_module.TYPED_FORGET
+
+
+def test_other_talk_about_voices_is_left_to_claude():
+    assert voices_module.typed_reply("Wie klingt meine Stimme heute?") is None
+
+
 def test_the_label_tells_claude_who_speaks():
     assert Speaker("owner", "Alex", 0.8, 1).label() == "Alex (owner)"
     assert Speaker("guest").label() == "unbekannter Gast"

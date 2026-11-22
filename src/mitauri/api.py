@@ -27,7 +27,7 @@ from .skills import Skills
 from .style import StyleLearner
 from .config import API_PORT, LOCATION_TIMEOUT_SECONDS, load_token  # noqa: F401
 from .speech import WAITING, only_speech
-from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker
+from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker, typed_reply
 
 PORT = API_PORT
 LINK = re.compile(r"https?://\S+")
@@ -417,6 +417,11 @@ class Api:
                 await socket.send_json({"type": "reply", "id": message_id, "text": "Einen Moment, die Tür."})
             return
         self._keep_style_lines(style.MITAURI, [text])
+        if self._voices and (how := typed_reply(text)):
+            trace.emit("voices")
+            if not socket.closed:
+                await socket.send_json({"type": "reply", "id": message_id, "text": how})
+            return
         if answer := await self._instant_reply(text):
             trace.emit("instant")
             if not socket.closed:

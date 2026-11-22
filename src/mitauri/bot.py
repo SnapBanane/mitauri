@@ -13,6 +13,7 @@ from .brain import Brain, BrainError
 from .config import Config
 from .reminders import CALL, TRIP, Reminders
 from .routines import Routines
+from .voices import typed_reply
 
 MAX_MESSAGE_LENGTH = 2000
 CHECK_INTERVAL_SECONDS = 5
@@ -89,6 +90,9 @@ class MitauriBot(discord.Client):
         if message.content.strip() == "/new":
             self._brain.reset()
             await message.channel.send("Starting a fresh conversation. I still remember your saved facts.")
+            return
+        if how := typed_reply(message.content):  # voices are only learned and deleted in voice mode
+            await message.channel.send(how)
             return
         with trace.request("discord"):
             trace.emit("message", chars=len(message.content), live={"text": message.content})
