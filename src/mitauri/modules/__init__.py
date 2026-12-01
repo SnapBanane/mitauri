@@ -21,7 +21,10 @@ class Module:
 MODULES = (
     Module("core", "Core", "Memory, reminders and deeper thinking", required=True, on_discord=True),
     Module("calendar", "Calendar and tasks", "Google Calendar and Tasks",
-           "Use your tools for the calendar and tasks."),
+           "Use your tools for the calendar and tasks. To change or delete an event, find its id with list_events first."),
+    Module("routines", "Routines", "Recurring tasks Mitauri carries out on its own",
+           "When they want something done regularly, like a daily summary or a weekly check, use add_routine. Use "
+           "list_routines, edit_routine and delete_routine to manage them; no confirmation is needed."),
     Module("calls", "Calls", "Mitauri rings your phone",
            "When they ask you to call or ring them, use call_me."),
     Module("places", "Places and routes", "Maps links, place search, travel times, place reminders",

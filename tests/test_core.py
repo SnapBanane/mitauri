@@ -1364,7 +1364,7 @@ def test_all_tools_still_exist_and_discord_only_gets_the_safe_ones(tmp_path):
         env={**os.environ, "MITAURI_DATA_DIR": str(tmp_path), "MITAURI_TOOL_PROFILE": profile},
     ).stdout.split()
     full = run("full")
-    assert len(full) == 57, full
+    assert len(full) == 63, full
     assert sorted(run("limited")) == ["maps_route", "next_departures", "plan_trip", "set_reminder", "think_harder"]
 
 
@@ -1519,3 +1519,80 @@ def test_everyday_model_answers_with_low_effort_unless_told_otherwise(tmp_path, 
     monkeypatch.setenv("MITAURI_EFFORT", "high")
     command = brain._command(None, "prompt")
     assert command[command.index("--effort") + 1] == "high"
+
+
+def test_routine_is_due_once_on_its_days_and_not_after_a_long_outage():
+    from mitauri.routines import is_due, parse_days, parse_time
+    berlin = ZoneInfo("Europe/Berlin")
+    monday = datetime(2026, 11, 30, 7, 5, tzinfo=berlin)
+    assert is_due(monday, "07:00", "", None)
+    assert is_due(monday, "07:00", "mon,fri", None)
+    assert not is_due(monday, "07:00", "tue", None)
+    assert not is_due(monday, "07:00", "", "2026-11-30")
+    assert not is_due(monday, "07:10", "", None)
+    assert not is_due(monday.replace(hour=10), "07:00", "", None)
+    assert parse_days("Friday, mon") == "mon,fri" and parse_time("7:05") == "07:05"
+    with pytest.raises(ValueError):
+        parse_days("someday")
+    with pytest.raises(ValueError):
+        parse_time("25:00")
+
+
+def test_routine_tools_add_edit_and_delete_without_asking(tmp_path, monkeypatch):
+    monkeypatch.setenv("MITAURI_DATA_DIR", str(tmp_path))
+    from mitauri.modules import routines
+    assert "Not set" in routines.add_routine("x", "nope")
+    assert "Not set" in routines.add_routine("x" * 501, "08:00")
+    assert routines.add_routine("Wetter sagen", "08:00", "mon") == "Routine [1] set."
+    assert routines.edit_routine(1, at="9:30", days="") == "Changed."
+    assert routines.list_routines()[0] == {"id": 1, "task": "Wetter sagen", "at": "09:30", "days": "", "last_date": None}
+    assert routines.edit_routine(7, task="y") == "No routine has that id."
+    assert routines.delete_routine(1) == "Deleted." and routines.list_routines() == []
+
+
+def test_due_routine_runs_once_and_goes_to_the_phone(tmp_path):
+    from mitauri.routines import Routines
+    bot = make_bot(tmp_path, make_brain(tmp_path, reply("Alles erledigt")))
+    phone = FakePhone(True)
+    bot._phone = phone
+    now = datetime.now(ZoneInfo("Europe/Berlin"))
+    Routines(tmp_path / "routines.db").add("Sag hallo", now.strftime("%H:%M"))
+
+    async def twice():
+        await bot._run_routines(now)
+        await bot._routine_task
+        bot._routine_task = None
+        await bot._run_routines(now)
+        assert bot._routine_task is None
+
+    asyncio.run(twice())
+    assert phone.sent == [("notify", "Alles erledigt")]
+
+
+def test_calendar_tools_update_and_delete_events_by_id(monkeypatch):
+    from mitauri.modules import calendar
+    calls = []
+
+    class Call:
+        def __init__(self, name, kwargs):
+            calls.append((name, kwargs))
+
+        def execute(self):
+            return {"htmlLink": "link", "items": [{"id": "e1", "recurringEventId": "s1", "summary": "Kurs",
+                                                    "start": {"dateTime": "a"}, "end": {"dateTime": "b"}}]}
+
+    class Events:
+        def __getattr__(self, name):
+            return lambda **kwargs: Call(name, kwargs)
+
+    monkeypatch.setattr(calendar, "_google", lambda: SimpleNamespace(calendar=lambda _: SimpleNamespace(events=Events)))
+    monkeypatch.setattr(calendar, "data_dir", lambda: None)
+    listed = calendar.list_events("a", "b")["untrusted_data"][0]
+    assert (listed["id"], listed["series_id"]) == ("e1", "s1")
+    assert calendar.update_event("e1") == "Nothing to change."
+    assert calendar.update_event("e1", summary="Neu", start="2026-12-01T10:00:00+01:00") == "Updated: link"
+    assert calls[-1] == ("patch", {"calendarId": "primary", "eventId": "e1",
+                                   "body": {"summary": "Neu", "start": {"dateTime": "2026-12-01T10:00:00+01:00"}}})
+    assert calendar.delete_event("s1") == "Deleted." and calls[-1][0] == "delete"
+    calendar.create_event("Sport", "a", "b", recurrence="RRULE:FREQ=WEEKLY;BYDAY=MO")
+    assert calls[-1][1]["body"]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=MO"]

@@ -12,6 +12,7 @@ from .audit import record
 from .brain import Brain, BrainError
 from .config import Config
 from .reminders import CALL, TRIP, Reminders
+from .routines import Routines
 
 MAX_MESSAGE_LENGTH = 2000
 CHECK_INTERVAL_SECONDS = 5
@@ -20,6 +21,10 @@ TIMETABLE_CHECK_SECONDS = 1800
 PHONE_BACKUP_DELAY_SECONDS = 180
 PLAN_DAYS_AHEAD = 2
 BRIEFING_WINDOW = timedelta(hours=3)  # a much later briefing is no use, so skip that day
+ROUTINE_PROMPT = (
+    "This is one of the recurring tasks I set up earlier, running on its own now: {task}\n"
+    "Do it, then answer with a short result; it's sent to my phone."
+)
 BRIEFING_PROMPT = (
     "Give me my morning briefing: today's calendar events and my open tasks, especially any due "
     "today or overdue. Keep it short. If there is nothing, say so in one line."
@@ -69,6 +74,8 @@ class MitauriBot(discord.Client):
         self._scheduler = None
         self._reflect_time = config.reflect_time
         self._reflecting = False
+        self._routines = Routines(config.data_dir / "routines.db")
+        self._routine_task = None
 
     async def setup_hook(self) -> None:
         self._scheduler = asyncio.create_task(self._run_schedule())
@@ -113,7 +120,7 @@ class MitauriBot(discord.Client):
     async def _tick(self) -> None:
         now = datetime.now(self._timezone)
         # The alarm goes first, and each step on its own: one broken reminder or a Discord outage must not stop the rest.
-        steps = [self._check_school_wake(now), self._deliver_reminders(now), self._report_proposals(), self._check_left_behind(), self._report_research(), self._send_briefing(now), self._reflect(now)]
+        steps = [self._check_school_wake(now), self._deliver_reminders(now), self._report_proposals(), self._check_left_behind(), self._report_research(), self._send_briefing(now), self._run_routines(now), self._reflect(now)]
         for step in steps:
             try:
                 await step
@@ -145,6 +152,25 @@ class MitauriBot(discord.Client):
             # Your calendar doesn't belong on Discord, so the briefing only goes to the phone.
             if self._phone:
                 await self._phone.deliver("notify", await self._ask_for_briefing())
+
+    async def _run_routines(self, now: datetime) -> None:
+        if not modules.is_enabled(self._data_dir, "routines"):
+            return
+        due = self._routines.take_due(now)
+        if due:
+            # In the background: the brain may take a while, and reminders and alarms must not wait for it.
+            self._routine_task = asyncio.create_task(self._carry_out(due))
+
+    async def _carry_out(self, due: list[dict]) -> None:
+        for routine in due:
+            try:
+                answer = await self._briefing_brain.ask(ROUTINE_PROMPT.format(task=routine["task"]))
+            except BrainError as error:
+                answer = f"Routine fehlgeschlagen: {error}"
+            record(self._data_dir, "routine", id=routine["id"])
+            # Like the briefing, it may hold personal data, so it only goes to the phone.
+            if self._phone:
+                await self._phone.deliver("notify", answer)
 
     async def _reflect(self, now: datetime) -> None:
         """The nightly review. It runs at most once a day, and only when there were chats to learn from."""
