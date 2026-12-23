@@ -2,6 +2,8 @@
 # Fetches today's encrypted backup. The key used here can do nothing on the server except produce one.
 set -euo pipefail
 
+private="$(dirname "$0")/../../mitauri-private/servers.env"  # the private repo, cloned next to this one
+[ -f "$private" ] && . "$private"
 server="${MITAURI_BACKUP_SERVER:-mitauri@mitauri-server}"
 key="${MITAURI_BACKUP_KEY:-$HOME/.ssh/mitauri_backup}"
 folder="${MITAURI_BACKUP_DIR:-$HOME/.local/share/mitauri-backups}"

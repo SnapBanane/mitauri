@@ -492,6 +492,9 @@ Secrets don't travel with a release: `secrets.env` is only copied by hand, once.
 
 A new phone app goes the same way, only when you mean to release it: build it, then run `scripts/publish-app.sh`.
 
+The scripts read the server's address from `servers.env` in a private repo, `mitauri-private`, cloned next to this one.
+Without it, set `MITAURI_SERVER`, and `MITAURI_BACKUP_SERVER` for the backups.
+
 Self-building proposals are written on the server but can't be applied there, as the next release would replace them.
 `mitauri proposal apply` on the server prints the command that brings one to the laptop. They can't change the Android
 code, as the server doesn't have it.

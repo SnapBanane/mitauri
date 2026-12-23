@@ -2,6 +2,8 @@
 # Offers the newest release build of the phone app from the server. Only run this when a release is really meant.
 set -euo pipefail
 
+private="$(dirname "$0")/../../mitauri-private/servers.env"  # the private repo, cloned next to this one
+[ -f "$private" ] && . "$private"
 server="${MITAURI_SERVER:-opc@mitauri-server}"
 key="${MITAURI_SERVER_KEY:-$HOME/.ssh/mitauri_oracle}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"

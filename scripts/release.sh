@@ -3,6 +3,8 @@
 set -euo pipefail
 
 tag="${1:?Name the version: scripts/release.sh v0.39}"
+private="$(dirname "$0")/../../mitauri-private/servers.env"  # the private repo, cloned next to this one
+[ -f "$private" ] && . "$private"
 server="${MITAURI_SERVER:-opc@mitauri-server}"
 key="${MITAURI_SERVER_KEY:-$HOME/.ssh/mitauri_oracle}"
 repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
