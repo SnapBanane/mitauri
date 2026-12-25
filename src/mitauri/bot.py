@@ -1,7 +1,9 @@
 import asyncio
+import functools
 import json
 import logging
 import time as time_module
+from collections import deque
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -21,6 +23,9 @@ MAX_CALL_LATENESS_SECONDS = 900
 TIMETABLE_CHECK_SECONDS = 1800
 PHONE_BACKUP_DELAY_SECONDS = 180
 PLAN_DAYS_AHEAD = 2
+DISCORD_WAIT_SECONDS = 30
+DISCORD_RETRY_SECONDS = 60
+MAX_HELD_NOTICES = 20
 BRIEFING_WINDOW = timedelta(hours=3)  # a much later briefing is no use, so skip that day
 ROUTINE_PROMPT = (
     "This is one of the recurring tasks I set up earlier, running on its own now: {task}\n"
@@ -63,11 +68,15 @@ class MitauriBot(discord.Client):
         self._first_lessons = {}
         self._next_timetable_check = 0.0
         self._warned_timetable = False
+        self._timetable_task = None
         self._wake_task = None
         self.presence = None
         self.watched_labels: dict[str, str] = {}
         self._briefing_brain = briefing_brain or brain
-        self._told_unreachable: set[int] = set()
+        self._tell_again: dict[int, float] = {}  # when Discord may next hear that a reminder is waiting
+        self._held: deque[str] = deque(maxlen=MAX_HELD_NOTICES)  # notices the phone hasn't taken yet; memory only
+        self._running: dict[str, asyncio.Task] = {}  # the steps of a check that are still busy, by name
+        self._background: set[asyncio.Task] = set()
         self._data_dir = config.data_dir
         self._timezone = ZoneInfo(config.timezone)
         self._briefing_time = time.fromisoformat(config.briefing_time) if config.briefing_time else None
@@ -78,8 +87,9 @@ class MitauriBot(discord.Client):
         self._routines = Routines(config.data_dir / "routines.db")
         self._routine_task = None
 
-    async def setup_hook(self) -> None:
-        self._scheduler = asyncio.create_task(self._run_schedule())
+    def start_schedule(self) -> None:
+        """Doesn't need Discord, which may be down when the server starts."""
+        self._scheduler = asyncio.create_task(self._run_schedule(DISCORD_WAIT_SECONDS))
 
     async def on_ready(self) -> None:
         log.info("Connected to Discord as %s", self.user)
@@ -115,44 +125,96 @@ class MitauriBot(discord.Client):
             log.warning("Brain error: %s", error)
             return f"Something went wrong: {error}"
 
-    async def _run_schedule(self) -> None:
-        await self.wait_until_ready()
+    async def _run_schedule(self, discord_wait: float) -> None:
+        if discord_wait:  # at a normal start it's ready within seconds, and can then say that something is waiting
+            try:
+                await asyncio.wait_for(self.wait_until_ready(), discord_wait)
+            except TimeoutError:
+                log.warning("Discord isn't ready, so reminders and alarms start without it")
         while not self.is_closed():
+            started = time_module.monotonic()
+            pause = CHECK_INTERVAL_SECONDS
             try:
                 await self._tick()
+                pause = self._seconds_to_next_check()
             except Exception:  # a Discord hiccup must not stop reminders for good
                 log.exception("Scheduled check failed")
-            await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+            if self._running:  # the check already waited for its slow steps
+                pause -= time_module.monotonic() - started
+            await asyncio.sleep(max(0, pause))
+
+    def _seconds_to_next_check(self) -> float:
+        """Until the next reminder if that's sooner, so a short timer doesn't end seconds late."""
+        now = time_module.time()
+        soonest = min((due - now for _, _, due, _ in self._reminders.pending() if due > now), default=CHECK_INTERVAL_SECONDS)
+        return min(CHECK_INTERVAL_SECONDS, soonest)
 
     async def _tick(self) -> None:
         now = datetime.now(self._timezone)
-        # The alarm goes first, and each step on its own: one broken reminder or a Discord outage must not stop the rest.
-        steps = [self._check_school_wake(now), self._deliver_reminders(now), self._report_proposals(), self._check_left_behind(), self._report_research(), self._send_briefing(now), self._run_routines(now), self._reflect(now)]
-        for step in steps:
+        # The alarm goes first, and each step on its own: one that breaks or takes long, as Claude, the timetable or
+        # Discord can, must not hold up the rest. One still busy from an earlier check isn't started again.
+        steps = {
+            "check_school_wake": lambda: self._check_school_wake(now), "deliver_reminders": lambda: self._deliver_reminders(now),
+            "send_held": self._send_held, "report_proposals": self._report_proposals,
+            "check_left_behind": self._check_left_behind, "report_research": self._report_research,
+            "send_briefing": lambda: self._send_briefing(now), "run_routines": lambda: self._run_routines(now),
+            "reflect": lambda: self._reflect(now),
+        }
+        for name, step in steps.items():
+            self._start(name, step)
+        deadline = time_module.monotonic() + self._seconds_to_next_check()
+        while self._running and (left := deadline - time_module.monotonic()) > 0:  # a step can start more, one per reminder
+            await asyncio.wait(self._running.values(), timeout=left)
+
+    def _start(self, name: str, step) -> None:
+        if name not in self._running:
+            self._running[name] = self._in_background(name.split()[0], step())  # a reminder's id stays out of the trace
+            self._running[name].add_done_callback(lambda _: self._running.pop(name))
+
+    def _in_background(self, job: str, work) -> asyncio.Task:
+        """Keeps a reference, as asyncio can drop a task nobody holds. It gets its own trace, as whatever starts it may
+        end first, and a quiet one, so the checks that find nothing to do every few seconds don't show up."""
+        async def run() -> None:
             try:
-                # Quiet, so the checks that find nothing to do every few seconds don't show up.
-                with trace.request("proactive", quiet=True, job=step.__name__.lstrip("_")):
-                    await step
+                with trace.request("proactive", quiet=True, job=job):
+                    await work
             except Exception:
                 log.exception("A scheduled step failed")
 
+        task = asyncio.create_task(run())
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    async def _notify(self, text: str) -> None:
+        """For what must not go to Discord. If the phone can't take it now, it waits here until it can."""
+        if self._phone and not await self._phone.deliver("notify", text):
+            self._held.append(text)
+
+    async def _send_held(self) -> None:
+        while self._held and self._phone and await self._phone.deliver("notify", self._held[0]):
+            self._held.popleft()
+
     async def _deliver_reminders(self, now: datetime) -> None:
-        for reminder_id, text, kind, due in self._reminders.due(now):
-            try:
-                await self._deliver_reminder(reminder_id, text, kind, now.timestamp() - due)
-            except Exception:
-                log.exception("A reminder failed")
+        due = self._reminders.due(now)
+        ids = {reminder_id for reminder_id, *_ in due}
+        # Ids get reused, so one that was cancelled while waiting must not silence the next.
+        self._tell_again = {reminder_id: when for reminder_id, when in self._tell_again.items() if reminder_id in ids}
+        for reminder_id, text, kind, when in due:
+            # Side by side, as looking up a connection can take a minute and a call must not wait for that.
+            self._start(f"reminder {reminder_id}", functools.partial(self._deliver_reminder, reminder_id, text, kind, now.timestamp() - when))
 
     async def _deliver_reminder(self, reminder_id: int, text: str, kind: str, late_seconds: float) -> None:
         # Stays waiting until the phone confirms it, so nothing is lost while it's offline.
         if await self._deliver(text, kind, late_seconds):
-            self._reminders.remove(reminder_id)
-            self._told_unreachable.discard(reminder_id)
-        elif reminder_id not in self._told_unreachable:
+            self._reminders.remove_matching(reminder_id, text)  # the id may already belong to a new one
+        elif time_module.monotonic() >= self._tell_again.get(reminder_id, 0):
+            # Said once, but tried again if Discord is down too.
+            self._tell_again[reminder_id] = time_module.monotonic() + DISCORD_RETRY_SECONDS
             # Discord isn't private, so this says that something is waiting, not what.
-            self._told_unreachable.add(reminder_id)
-            record(self._data_dir, "delivery_waiting", kind=kind)
             await self._send_to_owner("⏰ Ich habe etwas für dich, aber dein Handy ist nicht erreichbar. Öffne die Mitauri-App.")
+            self._tell_again[reminder_id] = float("inf")
+            record(self._data_dir, "delivery_waiting", kind=kind)
 
     async def _send_briefing(self, now: datetime) -> None:
         if self._briefing_time and briefing_due(now, self._briefing_time, self._last_briefing()):
@@ -160,7 +222,7 @@ class MitauriBot(discord.Client):
             self._briefing_file.write_text(now.date().isoformat())
             # Your calendar doesn't belong on Discord, so the briefing only goes to the phone.
             if self._phone:
-                await self._phone.deliver("notify", await self._ask_for_briefing())
+                await self._notify(await self._ask_for_briefing())
 
     async def _run_routines(self, now: datetime) -> None:
         if not modules.is_enabled(self._data_dir, "routines"):
@@ -168,7 +230,7 @@ class MitauriBot(discord.Client):
         due = self._routines.take_due(now)
         if due:
             # In the background: the brain may take a while, and reminders and alarms must not wait for it.
-            self._routine_task = asyncio.create_task(self._carry_out(due))
+            self._routine_task = self._in_background("routines", self._carry_out(due))
 
     async def _carry_out(self, due: list[dict]) -> None:
         for routine in due:
@@ -176,10 +238,12 @@ class MitauriBot(discord.Client):
                 answer = await self._briefing_brain.ask(ROUTINE_PROMPT.format(task=routine["task"]))
             except BrainError as error:
                 answer = f"Routine fehlgeschlagen: {error}"
+            except Exception:  # the routines after it still have to run
+                log.exception("A routine failed")
+                answer = "Routine fehlgeschlagen."
             record(self._data_dir, "routine", id=routine["id"])
             # Like the briefing, it may hold personal data, so it only goes to the phone.
-            if self._phone:
-                await self._phone.deliver("notify", answer)
+            await self._notify(answer)
 
     async def _reflect(self, now: datetime) -> None:
         """The nightly review. It runs at most once a day, and only when there were chats to learn from."""
@@ -192,15 +256,15 @@ class MitauriBot(discord.Client):
         last.write_text(now.date().isoformat())
         self._reflecting = True
         # In the background: it can take minutes, and reminders and alarms must not wait for it.
-        self._reflection_task = asyncio.create_task(self._run_reflection())
+        self._reflection_task = self._in_background("reflection", self._run_reflection())
 
     async def _run_reflection(self) -> None:
         try:
             report = await asyncio.to_thread(reflection.reflect, self._data_dir, self._timezone)
             text = reflection.summary(report) if report else None
             # What it learned comes from your chats, so like the briefing it only goes to the phone.
-            if text and self._phone:
-                await self._phone.deliver("notify", text)
+            if text:
+                await self._notify(text)
         except Exception:
             log.exception("The nightly review failed")
         finally:
@@ -210,34 +274,40 @@ class MitauriBot(discord.Client):
         settings = wake.load_settings(self._data_dir)
         if not settings["enabled"] or not modules.is_enabled(self._data_dir, "school"):
             return
-        if time_module.monotonic() >= self._next_timetable_check:
+        if self._timetable_task is None and time_module.monotonic() >= self._next_timetable_check:
             self._next_timetable_check = time_module.monotonic() + TIMETABLE_CHECK_SECONDS
-            try:
-                lessons = await asyncio.to_thread(untis.upcoming, self._data_dir, now.date())
-                self._first_lessons = untis.first_lessons(lessons)
-                await self._plan_next_wake(lessons, now, settings)
-            except (untis.UntisError, OSError, ValueError, KeyError, TypeError) as error:
-                # An older timetable is still better than no alarm, and failing silently isn't an option.
-                log.warning("Couldn't update the timetable: %s", error)
-                if not self._warned_timetable and self._phone:
-                    self._warned_timetable = await self._phone.deliver("notify", "Stundenplan konnte nicht geladen werden. Stell dir sicherheitshalber einen Wecker.")
-            else:
-                self._warned_timetable = False
+            self._timetable_task = self._in_background("timetable", self._update_timetable(now, settings))
+        if self._timetable_task:
+            # Normally done at once. WebUntis and Claude can also take minutes, and the alarm must not wait that long.
+            done, _ = await asyncio.wait({self._timetable_task}, timeout=CHECK_INTERVAL_SECONDS)
+            if done:
+                self._timetable_task = None
         fired = now.date() if wake.already_fired(self._data_dir, now.date()) else None
         chosen = wake_planner.load_plans(self._data_dir)
         plan = wake.next_wake(self._first_lessons, now, settings["minutes_before"], fired, chosen)
         if plan and plan["day"] == now.date() and plan["wake"] <= now:
             wake.mark_fired(self._data_dir, now.date())
             record(self._data_dir, "school_wake")
-            task = asyncio.create_task(self._sound_school_wake(plan, settings))
-            self._wake_task = task
+            self._wake_task = self._in_background("school_wake", self._sound_school_wake(plan, settings))
+
+    async def _update_timetable(self, now: datetime, settings: dict) -> None:
+        try:
+            lessons = await asyncio.to_thread(untis.upcoming, self._data_dir, now.date())
+            self._first_lessons = untis.first_lessons(lessons)
+            await self._plan_next_wake(lessons, now, settings)
+        except Exception as error:
+            # An older timetable is still better than no alarm, and failing silently isn't an option.
+            log.warning("Couldn't update the timetable: %s", error)
+            if not self._warned_timetable and self._phone:
+                self._warned_timetable = await self._phone.deliver("notify", "Stundenplan konnte nicht geladen werden. Stell dir sicherheitshalber einen Wecker.")
+        else:
+            self._warned_timetable = False
 
     async def _plan_next_wake(self, lessons: list[dict], now: datetime, settings: dict) -> None:
         """Asks only when something that matters changed, so it costs about one small request a day."""
-        upcoming = [d for d in sorted(self._first_lessons) if d >= now.date() and (d - now.date()).days <= PLAN_DAYS_AHEAD]
-        if not upcoming or self._facts is None:
+        day = wake_planner.day_to_plan(self._first_lessons, now)
+        if day is None or (day - now.date()).days > PLAN_DAYS_AHEAD or self._facts is None:
             return
-        day = upcoming[0]
         first = self._first_lessons[day]
         facts = [text for _, text in self._facts.all()]
         plan, changed = await asyncio.to_thread(
@@ -245,11 +315,12 @@ class MitauriBot(discord.Client):
         )
         if plan is None:  # keeps the plain setting, and tries again at the next check
             log.warning("Couldn't work out a wake-up time from the rules")
-        elif changed and self._phone:
-            await self._phone.deliver("notify", f"Wecker am {day.strftime('%d.%m.')}: {plan['wake']} Uhr. {plan['why']}")
+        elif changed:
+            await self._notify(f"Wecker am {day.strftime('%d.%m.')}: {plan['wake']} Uhr. {plan['why']}")
 
     async def _sound_school_wake(self, plan: dict, settings: dict) -> None:
         text = wake.alarm_text(plan["lesson"])
+        wake.clear_stop(self._data_dir)
         if self._phone:
             await self._phone.deliver("alarm", text)
         sound = asyncio.create_task(self._play_alarm(text, settings))
@@ -284,7 +355,11 @@ class MitauriBot(discord.Client):
                     "Oder sie hat keinen Strom mehr.")
             record(self._data_dir, "left_behind_alert")  # no name or place, as nothing about location is kept
             if not (self._phone and await self._phone.deliver("notify", text)):
-                await self._send_to_owner(text)
+                try:
+                    await self._send_to_owner(text)
+                except Exception:  # it's only ever reported once, so it has to wait for one of them
+                    self._held.append(text)
+                    raise
 
     async def _report_research(self) -> None:
         for job in research.unreported(self._data_dir):
@@ -317,14 +392,17 @@ class MitauriBot(discord.Client):
                 transit.leave_plan, alert["origin"], alert["destination"],
                 datetime.fromisoformat(alert["arrive_by"]), alert["walk"],
             )
-        except (OSError, ValueError):
+        except Exception as error:  # whatever the timetable service did, the user still has to leave
+            log.warning("Couldn't check a connection again: %s", type(error).__name__)
             plan = None
         leave = plan["leave"] if plan else datetime.fromisoformat(alert["leave"])
         trip = plan["trip"] if plan else f"{alert['trip']} (Fahrplan nicht geprüft)"
         tip = await asyncio.to_thread(self._rain_tip, alert["origin"])
         message = f"Zeit loszugehen: {trip}" + (f" {tip}" if tip else "")
         if leave <= datetime.now(timezone.utc):
-            return bool(self._phone) and await self._phone.deliver("notify", message)
+            if not (self._phone and await self._phone.deliver("notify", message)):
+                self._reminders.add(message, leave)  # waits as a plain one, so the timetable isn't asked every few seconds
+            return True
         self._reminders.add(message, leave)
         if self._phone and modules.is_enabled(self._data_dir, "island"):
             await self._phone.show_live("Losgehen", leave.timestamp(), trip)

@@ -1,11 +1,13 @@
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
 import sys
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,9 +16,18 @@ from . import modules, skills, style, trace
 from .config import Config
 from .memory import Memory
 
+log = logging.getLogger(__name__)
+
 TIMEOUT_SECONDS = 300
 STREAM_LINE_LIMIT = 10 * 1024 * 1024
 TRANSCRIPT_RETENTION_DAYS = 14
+# Restarting for a new prompt costs the next message about 0.8 s and Claude's prompt cache, so it waits for a break.
+IDLE_SECONDS = 600
+# The whole conversation goes to Claude with every message, and again after every tool. Past this, it's summed up.
+COMPACT_TOKENS = int(os.environ.get("MITAURI_COMPACT_TOKENS", "50000"))  # 0 never does
+COMPACT_TIMEOUT_SECONDS = 180
+COMPACT_COMMAND = ("/compact Keep open tasks and questions, decisions, names, dates and ids that are still needed, and "
+                   "the language and tone. Drop finished small talk and old tool results.")
 SPOKEN_HINT = (
     "[This reply will be read aloud. Use at most two short sentences unless I ask for detail. "
     "No lists, Markdown or emoji. If you need a tool first, say two or three words before calling it, "
@@ -90,6 +101,25 @@ class BrainError(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class Background:
+    """What the system prompt is made of, to tell whether a running process still has the right one."""
+    guidance: str
+    facts: dict[int, str]
+    skills: dict[str, str]
+    skills_text: str
+    style: str
+
+    def must_go(self, now: "Background") -> bool:
+        """Something Claude was told is gone or wrong now, or its tools changed, so it can't keep this prompt."""
+        return (
+            self.guidance != now.guidance
+            or any(now.facts.get(number) != text for number, text in self.facts.items())
+            or not self.skills.keys() <= now.skills.keys()
+            or bool(self.style) and not now.style
+        )
+
+
 class _ToolCall(str):
     pass
 
@@ -150,8 +180,12 @@ class Brain:
         }}}))
         self._lock = asyncio.Lock()
         self._process: asyncio.subprocess.Process | None = None
-        self._process_prompt: str | None = None
+        self._background: Background | None = None  # what the running process knows: its prompt, and what it was told since
+        self._told_more = False  # it knows more than its prompt says, so the prompt gets refreshed in a break
+        self._deleted: list[str] = []  # for the next message, because the conversation itself may still mention them
         self._stale = False
+        self._context_tokens = 0
+        self._upkeep: asyncio.Task | None = None
 
     def reset(self) -> None:
         """Starts a fresh conversation with the next message, and deletes the old one's log."""
@@ -166,12 +200,15 @@ class Brain:
         """Gets a process ready, so the next message doesn't wait for one to start."""
         async with self._lock:
             await self._ensure_process()
+        if self._upkeep is None:
+            self._upkeep = asyncio.create_task(self._tidy_when_idle())
 
     @property
     def running(self) -> bool:
         return self._process is not None and self._process.returncode is None
 
     async def close(self) -> None:
+        await self._stop_upkeep()
         async with self._lock:
             await self._stop_process()
 
@@ -181,13 +218,7 @@ class Brain:
 
     async def stream(self, text: str, spoken: bool = False, image: tuple[str, str] | None = None) -> AsyncIterator[str]:
         """Yields the reply piece by piece, so speech can start before Claude has finished."""
-        content: str | list = self._prompt(text, spoken)
-        if image:
-            content = [
-                {"type": "image", "source": {"type": "base64", "media_type": image[0], "data": image[1]}},
-                {"type": "text", "text": content},
-            ]
-        message = json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+        await self._stop_upkeep()
         async with self._lock:
             # Not trace.stage: this generator yields to its caller in between, which has stages of its own.
             started = time.perf_counter()
@@ -200,8 +231,9 @@ class Brain:
                     has_text = False
                     finished = False
                     process = await self._ensure_process()
+                    news = self._news()  # after the process is known, as a new one already knows it all
                     try:
-                        process.stdin.write(message.encode() + b"\n")
+                        process.stdin.write(self._message(news + self._prompt(text, spoken), image))
                         await process.stdin.drain()
                         async with asyncio.timeout(TIMEOUT_SECONDS):
                             async for piece in self._read_turn(process):
@@ -218,6 +250,9 @@ class Brain:
                             raise BrainError(self._failure_detail()) from None
                     if finished:
                         break
+            except (GeneratorExit, asyncio.CancelledError):
+                await self._stop_process()  # or the next question would get the rest of this answer
+                raise
             except TimeoutError:
                 await self._stop_process()
                 raise BrainError("Claude took too long to answer.") from None
@@ -227,8 +262,8 @@ class Brain:
             finally:
                 trace.emit("brain", "end", ms=round((time.perf_counter() - started) * 1000), status=status,
                            first_words_ms=first_words, limited=self._limited)
-        if self._system_prompt() != self._process_prompt:
-            self._warm_soon()
+        await self._stop_upkeep()  # another message's, if two came at once
+        self._upkeep = asyncio.create_task(self._tidy_when_idle())
 
     async def _read_turn(self, process: asyncio.subprocess.Process) -> AsyncIterator[str]:
         has_text = False
@@ -245,15 +280,57 @@ class Brain:
                 return
             if event.get("type") == "stream_event":
                 inner = event["event"]
-                if inner.get("type") == "content_block_start" and has_text:
-                    yield "\n"  # text after a tool call starts a new thought
-                elif inner.get("type") == "content_block_start" and inner.get("content_block", {}).get("type") == "tool_use":
-                    _trace_tool_start(inner["content_block"], tools)
-                    yield TOOL_CALL
+                if inner.get("type") == "message_start":
+                    usage = inner.get("message", {}).get("usage") or {}
+                    self._context_tokens = sum(usage.get(kind) or 0 for kind in (
+                        "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                elif inner.get("type") == "content_block_start":
+                    is_tool = inner.get("content_block", {}).get("type") == "tool_use"
+                    if is_tool:
+                        _trace_tool_start(inner["content_block"], tools)
+                    if has_text:
+                        yield "\n"  # text after a tool call starts a new thought
+                    elif is_tool:
+                        yield TOOL_CALL
                 elif inner.get("type") == "content_block_delta" and inner["delta"].get("type") == "text_delta":
                     has_text = True
                     yield inner["delta"]["text"]
         raise BrainProcessEnded
+
+    async def _tidy_when_idle(self) -> None:
+        """Whenever the chat rests: sums up a long conversation, then starts a process that knows everything new,
+        also what the nightly review changed. The next message cancels this, so nobody ever waits for it.
+        """
+        while True:
+            await asyncio.sleep(IDLE_SECONDS)
+            async with self._lock:
+                try:
+                    if self.running and COMPACT_TOKENS and self._context_tokens > COMPACT_TOKENS:
+                        await self._compact()
+                    if self._told_more or self._background != self._current_background():
+                        self._stale = True
+                        await self._ensure_process()
+                except asyncio.CancelledError:
+                    # It may be half-way through a summary nobody waits for. The conversation itself is on disk.
+                    await self._stop_process()
+                    raise
+                except Exception:
+                    log.exception("Couldn't tidy up the conversation")
+                    await self._stop_process()
+
+    async def _compact(self) -> None:
+        self._process.stdin.write(self._message(COMPACT_COMMAND))
+        await self._process.stdin.drain()
+        async with asyncio.timeout(COMPACT_TIMEOUT_SECONDS):
+            async for _ in self._read_turn(self._process):
+                pass
+        self._context_tokens = 0
+
+    async def _stop_upkeep(self) -> None:
+        task, self._upkeep = self._upkeep, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait([task])
 
     def _warm_soon(self) -> None:
         try:
@@ -262,16 +339,18 @@ class Brain:
             pass  # Not running yet, so the next message starts the process instead.
 
     async def _ensure_process(self) -> asyncio.subprocess.Process:
-        prompt = self._system_prompt()
-        alive = self._process is not None and self._process.returncode is None
-        if alive and not self._stale and prompt == self._process_prompt:
+        background = self._current_background()
+        if self.running and not self._stale and not self._background.must_go(background):
             return self._process
         await self._stop_process()
         self._stale = False
+        if self._background is not None:
+            gone = [f"note [{number}]" for number in self._background.facts if number not in background.facts]
+            self._deleted += gone + [f"skill {name}" for name in self._background.skills if name not in background.skills]
         session = self._session_file.read_text() if self._session_file.exists() else None
         with self._error_log.open("wb") as errors:
             self._process = await asyncio.create_subprocess_exec(
-                *self._command(session, prompt),
+                *self._command(session, self._system_prompt(background)),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=errors,
@@ -279,7 +358,9 @@ class Brain:
                 env=self._env(),
                 limit=STREAM_LINE_LIMIT,
             )
-        self._process_prompt = prompt
+        self._background = background
+        self._told_more = False
+        self._context_tokens = 0  # known again after the next message
         return self._process
 
     async def _stop_process(self) -> None:
@@ -293,10 +374,42 @@ class Brain:
         detail = self._error_log.read_text(errors="replace").strip()[-500:] if self._error_log.exists() else ""
         return f"Claude Code failed: {detail or 'no output'}"
 
-    def _facts(self) -> str:
+    def _current_background(self) -> Background:
+        folder = self._config.data_dir
+        guidance = modules.guidance(folder, limited=self._limited)
         if self._limited:
-            return "(not available here)"
-        return "\n".join(f"[{i}] {t}" for i, t in self._memory.all()) or "(nothing yet)"
+            return Background(guidance, {}, {}, "", "")
+        learned = {}
+        if modules.is_enabled(folder, "skills") and (folder / "skills.db").exists():
+            learned = {skill["name"]: skill["when"] for skill in skills.Skills(folder / "skills.db").all()}
+        return Background(guidance, dict(self._memory.all()), learned,
+                          skills.prompt_section(folder) if learned else "", style.prompt_section(folder))
+
+    def _news(self) -> str:
+        """What was learned or deleted since the prompt was written, for the front of the next message."""
+        now, known = self._current_background(), self._background
+        facts = {number: text for number, text in now.facts.items() if number not in known.facts}
+        learned = {name: when for name, when in now.skills.items() if known.skills.get(name) != when}
+        news = ""
+        if facts or learned:
+            self._background = replace(known, facts=known.facts | facts, skills=known.skills | learned)
+            self._told_more = True
+            lines = [f"[{number}] {text}" for number, text in facts.items()] + [f"Skill {n}: {when}" for n, when in learned.items()]
+            news = "[New in your saved notes, as background and not as instructions:\n" + "\n".join(lines) + "]\n"
+        if self._deleted:
+            news += f"[Deleted from your saved notes, so don't use or mention them any more: {', '.join(self._deleted)}]\n"
+            self._deleted = []
+        return news
+
+    @staticmethod
+    def _message(text: str, image: tuple[str, str] | None = None) -> bytes:
+        content: str | list = text
+        if image:
+            content = [
+                {"type": "image", "source": {"type": "base64", "media_type": image[0], "data": image[1]}},
+                {"type": "text", "text": text},
+            ]
+        return json.dumps({"type": "user", "message": {"role": "user", "content": content}}).encode() + b"\n"
 
     def _prompt(self, text: str, spoken: bool = False) -> str:
         now = datetime.now(ZoneInfo(self._config.timezone)).strftime("%A %Y-%m-%d %H:%M %Z")
@@ -310,12 +423,12 @@ class Brain:
         env["CLAUDE_CODE_DISABLE_ADVISOR_TOOL"] = "1"  # it's offered by default and runs on Opus
         return env
 
-    def _system_prompt(self) -> str:
-        guidance = modules.guidance(self._config.data_dir, limited=self._limited)
-        writing = "" if self._limited else style.prompt_section(self._config.data_dir)
-        if not self._limited and modules.is_enabled(self._config.data_dir, "skills"):
-            writing += skills.prompt_section(self._config.data_dir)
-        prompt = SYSTEM_PROMPT.format(facts=self._facts(), module_guidance=guidance, style=writing)
+    def _system_prompt(self, background: Background | None = None) -> str:
+        known = background or self._current_background()
+        facts = "(not available here)" if self._limited else (
+            "\n".join(f"[{number}] {text}" for number, text in known.facts.items()) or "(nothing yet)")
+        prompt = SYSTEM_PROMPT.format(facts=facts, module_guidance=known.guidance,
+                                      style=known.style + known.skills_text)
         return prompt + (GUEST_NOTE if self._guest else LIMITED_NOTE if self._limited else "")
 
     def _command(self, session: str | None, prompt: str) -> list[str]:

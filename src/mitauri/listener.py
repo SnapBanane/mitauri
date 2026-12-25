@@ -11,6 +11,7 @@ import logging
 import os
 import secrets
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -126,7 +127,7 @@ async def run(directory: Path) -> None:
         try:
             await asyncio.to_thread(send_report, key, config["device"], config["server"], build_report(listening, heard))
             last_error = None
-        except OSError as error:  # the server being away is normal, so say so once
+        except (OSError, HTTPException) as error:  # the server being away is normal, so say so once
             if str(error) != last_error:
                 log.warning("Can't reach the server, will keep trying: %s", error)
                 last_error = str(error)

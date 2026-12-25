@@ -13,6 +13,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import load_der_public_key
 
+from .config import write_whole
+
 MAX_CLOCK_SKEW_SECONDS = 120
 PAIR_CODE_LIFETIME_SECONDS = 600
 PAIR_CODE_ATTEMPTS = 5
@@ -34,13 +36,17 @@ class Devices:
     def __init__(self, data_dir: Path):
         self._devices_file = data_dir / "devices.json"
         self._code_file = data_dir / "pair_code.json"
-        self._seen_nonces: dict[str, float] = {}
+        self._nonces_file = data_dir / "seen_nonces.json"  # so a restart doesn't let the last minutes' requests in again
+        try:
+            self._seen_nonces: dict[str, float] = json.loads(self._nonces_file.read_text())
+        except (OSError, ValueError):
+            self._seen_nonces = {}
 
     def all(self) -> dict[str, dict]:
         return json.loads(self._devices_file.read_text()) if self._devices_file.exists() else {}
 
     def _save(self, devices: dict) -> None:
-        self._devices_file.write_text(json.dumps(devices))
+        write_whole(self._devices_file, json.dumps(devices))  # a full disk halfway would otherwise unpair everything
 
     def remove(self, device: str) -> bool:
         devices = self.all()
@@ -123,6 +129,10 @@ class Devices:
             return None
         self._seen_nonces = {n: t for n, t in self._seen_nonces.items() if t > now}
         self._seen_nonces[nonce] = now + 2 * MAX_CLOCK_SKEW_SECONDS
+        try:
+            self._nonces_file.write_text(json.dumps(self._seen_nonces))
+        except OSError:
+            pass  # a full disk must not lock the phone out, and until a restart memory is enough
         return device
 
 
