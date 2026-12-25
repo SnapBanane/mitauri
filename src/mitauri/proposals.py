@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .config import data_dir
+from .config import data_dir, write_whole
 
 PROJECT = Path(__file__).resolve().parents[2]
 SKIPPED = {".venv", ".gradle", ".pio", "build", "__pycache__", ".pytest_cache", ".git", ".idea", ".env", "local.properties"}
@@ -21,6 +21,7 @@ MAX_REQUEST_CHARS = 2_000
 MAX_PER_DAY = 5
 CLOCK_MARGIN_SECONDS = 0.05
 RUN_TIMEOUT_SECONDS = 900
+CUT_OFF_SECONDS = RUN_TIMEOUT_SECONDS + 120  # still "running" after this means a restart killed it
 PROMPT = """You're improving Mitauri, a private personal assistant. Make this change in the current folder:
 
 {request}
@@ -62,15 +63,29 @@ def _skip(path: Path) -> bool:
 
 
 def project_files(root: Path) -> list[Path]:
-    return sorted(p.relative_to(root) for p in root.rglob("*") if p.is_file() and not _skip(p.relative_to(root)))
+    """Doesn't even look inside skipped folders: .venv alone holds ten thousands of files."""
+    found = []
+    for folder, folders, names in os.walk(root):
+        folders[:] = [name for name in folders if name not in SKIPPED]
+        found += [path.relative_to(root) for name in names if (path := Path(folder, name)).is_file()]
+    return sorted(path for path in found if not _skip(path))
 
 
 def _state(proposal: Path) -> dict:
-    return json.loads((proposal / "state.json").read_text())
+    state = json.loads((proposal / "state.json").read_text())
+    if state["status"] == "running" and time.time() - state.get("started", state["created"]) > CUT_OFF_SECONDS:
+        state |= {"status": "failed", "summary": "It stopped before finishing."}
+    return state
 
 
 def _save(proposal: Path, **changes) -> None:
-    (proposal / "state.json").write_text(json.dumps({**_state(proposal), **changes}))
+    write_whole(proposal / "state.json", json.dumps({**_state(proposal), **changes}))
+
+
+def _copied(proposal: Path) -> set[str] | None:
+    """The files the proposal started from, or None for one made before they were listed."""
+    path = proposal / "files.json"
+    return set(json.loads(path.read_text())) if path.exists() else None
 
 
 def all_proposals(directory: Path | None = None) -> list[dict]:
@@ -94,11 +109,13 @@ def create(request: str, directory: Path | None = None, project: Path = PROJECT)
     started = time.time()
     proposal = _root(directory) / proposal_id
     copy = proposal / "code"
-    for relative in project_files(project):
+    files = project_files(project)
+    for relative in files:
         target = copy / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(project / relative, target)
-    (proposal / "state.json").write_text(json.dumps({
+    (proposal / "files.json").write_text(json.dumps([str(relative) for relative in files]))
+    write_whole(proposal / "state.json", json.dumps({
         "request": request, "status": "running", "created": started, "summary": "", "told": False,
     }))
     return proposal_id, ""
@@ -140,9 +157,10 @@ def run(proposal_id: str) -> None:
         )
         ok = result.returncode == 0
         # Test results belong to the code before this round, so they're cleared to be run again.
-        _save(proposal, status="ready" if ok else "failed", summary=result.stdout.strip()[-2000:], tests="", test_output="")
+        _save(proposal, status="ready" if ok else "failed", summary=result.stdout.strip()[-2000:], tests="", test_output="",
+              told=False)
     except (OSError, subprocess.TimeoutExpired):
-        _save(proposal, status="failed", summary="It stopped before finishing.")
+        _save(proposal, status="failed", summary="It stopped before finishing.", told=False)
 
 
 def start(proposal_id: str) -> None:
@@ -169,7 +187,7 @@ def refine(proposal_id: str, feedback: str, directory: Path | None = None) -> st
         return "Say what to improve, or test it at the computer first."
     if len(feedback) > MAX_FEEDBACK_CHARS:
         return "That feedback is too long."
-    _save(proposal, status="running", told=False, rounds=state.get("rounds", 0) + 1,
+    _save(proposal, status="running", told=False, started=time.time(), rounds=state.get("rounds", 0) + 1,
           feedback=feedback.strip() or "Fix the failing tests.")
     return ""
 
@@ -233,7 +251,9 @@ def changes(proposal_id: str, directory: Path | None = None, project: Path = PRO
     started = _state(proposal)["created"] - CLOCK_MARGIN_SECONDS
     in_copy = set(project_files(code))
     touched = {r for r in in_copy if (code / r).stat().st_mtime >= started}
-    touched |= {r for r in project_files(project) if r not in in_copy and (project / r).stat().st_mtime < started}
+    copied = _copied(proposal)  # a file moved in since keeps its old time, but the proposal never had it to delete
+    touched |= {r for r in project_files(project) if r not in in_copy
+                and (str(r) in copied if copied is not None else (project / r).stat().st_mtime < started)}
     found = {}
     for relative in touched:
         old_path, new_path = project / relative, code / relative
@@ -246,11 +266,17 @@ def changes(proposal_id: str, directory: Path | None = None, project: Path = PRO
 
 def conflicts(proposal_id: str, directory: Path | None = None, project: Path = PROJECT) -> list[str]:
     """Files the proposal changed that were also changed in the project since it started."""
-    started = _state(_root(directory) / proposal_id)["created"] - CLOCK_MARGIN_SECONDS
-    return sorted(
-        name for name in changes(proposal_id, directory, project)
-        if (project / name).exists() and (project / name).stat().st_mtime >= started
-    )
+    proposal = _root(directory) / proposal_id
+    started = _state(proposal)["created"] - CLOCK_MARGIN_SECONDS
+    copied = _copied(proposal)
+
+    def moved_on(name: str) -> bool:
+        exists = (project / name).exists()
+        if copied is not None and exists != (name in copied):
+            return True  # deleted or added since
+        return exists and (project / name).stat().st_mtime >= started
+
+    return sorted(name for name in changes(proposal_id, directory, project) if moved_on(name))
 
 
 def diff(proposal_id: str, directory: Path | None = None, project: Path = PROJECT) -> str:
@@ -283,7 +309,10 @@ def apply(proposal_id: str, directory: Path | None = None, project: Path = PROJE
 
 
 def discard(proposal_id: str, directory: Path | None = None) -> None:
-    shutil.rmtree(_root(directory) / proposal_id)
+    proposal = _root(directory) / proposal_id
+    if not (proposal / "state.json").exists():  # an empty id would be the folder with all of them
+        raise ValueError("There's no proposal with that id.")
+    shutil.rmtree(proposal)
 
 
 if __name__ == "__main__":

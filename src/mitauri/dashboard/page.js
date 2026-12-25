@@ -391,7 +391,8 @@ async function pollLive() {
     liveNext = body.next;
     $("live-state").textContent = "live";
     $("live-state").className = "dim";
-    drawSoon();
+    /* Only when something changed: drawing replaces the rows, and a click in that moment would be lost. */
+    if (body.history || body.events.length || [...requests.values()].some((request) => !request.end)) drawSoon();
   } catch {
     $("live-state").textContent = "not reaching the server";
     $("live-state").className = "bad";
@@ -431,7 +432,7 @@ async function poll() {
     if (!response.ok) throw new Error(String(response.status));
     render(await response.json());
     signedIn = true;
-    startLive();
+    if (!document.hidden) startLive();  // it may have been hidden while this was loading
     lastGood = Date.now();
     $("login").hidden = true;
     $("status").hidden = false;

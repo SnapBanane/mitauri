@@ -14,7 +14,7 @@ import wave
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-import numpy as np
+from .config import write_whole
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +44,8 @@ FIND_RETRY_SECONDS = 5
 SPEAKER_FILE = "wake_speaker.txt"
 AUDIO_PORT = 8767  # fixed, so a firewall can allow just this
 
+_settings_lock = threading.Lock()
+
 
 def load_settings(data_dir: Path) -> dict:
     path = data_dir / SETTINGS_FILE
@@ -51,10 +53,12 @@ def load_settings(data_dir: Path) -> dict:
 
 
 def save_settings(data_dir: Path, **changes) -> dict:
-    settings = {**load_settings(data_dir), **{k: v for k, v in changes.items() if v is not None}}
-    settings["minutes_before"] = max(MIN_MINUTES_BEFORE, min(int(settings["minutes_before"]), MAX_MINUTES_BEFORE))
-    settings["volume"] = max(0.1, min(float(settings["volume"]), 1.0))
-    (data_dir / SETTINGS_FILE).write_text(json.dumps(settings))
+    with _settings_lock:
+        settings = {**load_settings(data_dir), **{k: v for k, v in changes.items() if v is not None}}
+        settings["minutes_before"] = max(MIN_MINUTES_BEFORE, min(int(settings["minutes_before"]), MAX_MINUTES_BEFORE))
+        settings["volume"] = max(0.1, min(float(settings["volume"]), 1.0))
+        # Half a file, read by the server or left by a power cut, would mean no alarm.
+        write_whole(data_dir / SETTINGS_FILE, json.dumps(settings))
     return settings
 
 
@@ -114,6 +118,11 @@ class _OneFile(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def clear_stop(data_dir: Path) -> None:
+    """Before an alarm is announced. Later would lose a stop pressed before the speaker has even started."""
+    (data_dir / STOP_FILE).unlink(missing_ok=True)
+
+
 def request_stop(data_dir: Path) -> None:
     (data_dir / STOP_FILE).touch()
 
@@ -128,10 +137,7 @@ def with_tone(speech: bytes) -> bytes:
     with wave.open(io.BytesIO(speech)) as file:
         rate, width, channels = file.getframerate(), file.getsampwidth(), file.getnchannels()
         words = file.readframes(file.getnframes())
-    parts = [
-        _silence(LEAD_IN_SECONDS, rate, channels), _chime(rate, channels),
-        np.frombuffer(words, dtype=np.int16).tobytes(),
-    ]
+    parts = [_silence(LEAD_IN_SECONDS, rate, channels), _chime(rate, channels), words]
     output = io.BytesIO()
     with wave.open(output, "wb") as file:
         file.setnchannels(channels)
@@ -147,6 +153,8 @@ def _silence(seconds: float, rate: int, channels: int) -> bytes:
 
 def _chime(rate: int, channels: int) -> bytes:
     """A soft rising melody, like a marimba: each note starts gently and rings out."""
+    import numpy as np  # on demand, as every start of the tool server loads this file
+
     length = NOTE_SPACING_SECONDS * len(MELODY) * MELODY_ROUNDS + NOTE_RING_SECONDS
     mix = np.zeros(int(length * rate))
     times = np.arange(int(NOTE_RING_SECONDS * rate)) / rate
@@ -223,7 +231,6 @@ def play(device: str, audio: bytes, seconds: float, volume: float, data_dir: Pat
     """Serves the audio at a secret address only while it plays, and fully lets go of the speaker afterwards.
     Returns whether it was stopped. Raises if the speaker can't be reached."""
     stop_file, ringing = data_dir / STOP_FILE, data_dir / RINGING_FILE
-    stop_file.unlink(missing_ok=True)
     cast, browser = find_speaker(device, data_dir)
     server = None
     try:

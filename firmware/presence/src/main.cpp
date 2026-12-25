@@ -127,6 +127,7 @@ void setup() {
         NimBLEScan *scan = NimBLEDevice::getScan();
         scan->setAdvertisedDeviceCallbacks(new Listener(), true);  // true: report repeat sightings
         scan->setActiveScan(false);  // only listens, and never transmits a request
+        scan->setMaxResults(0);  // otherwise it keeps every address it ever heard, until the memory runs out
         scan->setInterval(160);
         scan->setWindow(80);
         scan->start(0, nullptr, false);

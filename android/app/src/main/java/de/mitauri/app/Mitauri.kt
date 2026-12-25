@@ -17,19 +17,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.UUID
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 data class Memory(val id: Int, val text: String)
@@ -46,8 +50,10 @@ object Mitauri {
     private const val MAX_RETRY_MILLIS = 300_000L
     private const val HISTORY_LIMIT = 100
     private const val PORT = 8766
+    private const val NORMAL_CLOSURE = 1000
     private val TAILSCALE_ADDRESS =
         Regex("""100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}""")
+    private val BYTES = "application/octet-stream".toMediaType()
     private val MAPS_LINK = Regex("""https://www\.google\.com/maps/\S+""")
 
     // A rare ping, because each one wakes the phone's radio.
@@ -58,7 +64,10 @@ object Mitauri {
         .followSslRedirects(false)
         .build()
     private val slowClient = client.newBuilder().readTimeout(330, TimeUnit.SECONDS).build()
+    // Someone is waiting, so without a connection voice says so sooner. All of these share their open connections.
+    private val voiceClient = slowClient.newBuilder().connectTimeout(5, TimeUnit.SECONDS).build()
     private val main = Handler(Looper.getMainLooper())
+    private val disk = Executors.newSingleThreadExecutor() // Encrypting takes a moment. One thread keeps the order.
     private val reconnect = Runnable { connect() }
     private var socket: WebSocket? = null
     private var retryDelay = MIN_RETRY_MILLIS
@@ -85,6 +94,7 @@ object Mitauri {
         paired = preferences.getBoolean("paired", false)
         history = EncryptedFile(app, "chat.enc")
         loadHistory()
+        Door.forgetOldLogin(app)
     }
 
     /** Registers this phone's key using a one-time code. Call off the main thread. */
@@ -143,14 +153,19 @@ object Mitauri {
             .putString("server", server).putBoolean("paired", paired).remove("token").apply()
     }
 
-    private fun signedRequest(path: String, method: String, body: ByteArray): Request.Builder {
+    private fun signedRequest(
+        path: String,
+        method: String,
+        body: ByteArray,
+        sending: RequestBody = body.toRequestBody(BYTES),
+    ): Request.Builder {
         val builder = Request.Builder()
             .url(httpUrl(path))
             .header("X-Mitauri-Auth", DeviceKey.authHeader(method, "/$path", body))
         return when (method) {
             "GET" -> builder
             "DELETE" -> builder.delete()
-            else -> builder.post(body.toRequestBody("application/octet-stream".toMediaType()))
+            else -> builder.post(sending)
         }
     }
 
@@ -212,7 +227,7 @@ object Mitauri {
     fun startNewChat() {
         messages.clear()
         waiting = false
-        history.delete()
+        disk.execute { history.delete() }
         Thread {
             try {
                 resetConversation()
@@ -268,14 +283,34 @@ object Mitauri {
     }
 
     /** Lets the server start hearing during the pause. Call off the main thread. */
-    fun prepareVoice(pcm: ByteArray) {
-        client.newCall(signedRequest("voice-prepare", "POST", pcm).build()).execute().close()
+    fun prepareVoice(pcm: ByteArray): Call = voiceClient.newCall(signedRequest("voice-prepare", "POST", pcm).build())
+
+    /**
+     * The recording as a question. mayFinish is asked once all but the last byte is sent, can take its time, and stops
+     * the question by returning false. Call off the main thread.
+     */
+    fun voiceQuestion(pcm: ByteArray, mayFinish: () -> Boolean = { true }): Call = voiceClient.newCall(
+        signedRequest("voice", "POST", pcm, HeldBody(pcm, mayFinish))
+            .header("X-Mitauri-Audio", "opus") // Much smaller than WAV, from servers that know it.
+            .build(),
+    )
+
+    private class HeldBody(private val bytes: ByteArray, private val mayFinish: () -> Boolean) : RequestBody() {
+        override fun contentType() = BYTES
+        override fun contentLength() = bytes.size.toLong()
+
+        override fun writeTo(sink: BufferedSink) {
+            val last = bytes.size - 1
+            sink.write(bytes, 0, last)
+            sink.flush()
+            if (!mayFinish()) throw IOException("Not asked after all")
+            sink.write(bytes, last, 1)
+        }
     }
 
-    /** Sends a recording and passes on each event as it arrives. Call off the main thread. */
-    fun askByVoice(pcm: ByteArray, onEvent: (JSONObject) -> Unit) {
-        val request = signedRequest("voice", "POST", pcm).build()
-        slowClient.newCall(request).execute().use { response ->
+    /** Asks and passes on each event as it arrives. Call off the main thread. */
+    fun readAnswer(question: Call, onEvent: (JSONObject) -> Unit) {
+        question.execute().use { response ->
             if (!response.isSuccessful) throw IOException("Server returned ${response.code}")
             val source = response.body!!.source()
             while (true) {
@@ -324,7 +359,7 @@ object Mitauri {
         }
     }
 
-    /** Returns WAV audio of the text. Call off the main thread. */
+    /** Returns audio of the text. Call off the main thread. */
     fun fetchSpeech(text: String, language: String): ByteArray {
         val body = JSONObject().put("text", text).put("language", language).toString().toByteArray()
         val request = signedRequest("speak", "POST", body).build()
@@ -393,7 +428,7 @@ object Mitauri {
             when (data.optString("type")) {
                 "reply" -> safely { onReply(data.getString("text")) }
                 "update_available" -> safely { Updater.checkNow(app) }
-                "door_command" -> safely { DoorOpener.command(app) }
+                "door_command" -> safely { Door.command(app) }
                 "send_reply" -> safely {
                     NotificationAccess.sendDirectly(app, data.getString("notification"), data.getString("text")) { result ->
                         webSocket.send(JSONObject().put("result", result).put("type", "answer").put("id", data.getString("id")).toString())
@@ -403,7 +438,10 @@ object Mitauri {
                 "add_quiet_place", "list_quiet_places", "remove_quiet_place" -> safely { answerRequest(webSocket, data) }
                 "ring", "notify", "alarm", "alarm_over", "live_show", "live_clear" -> {
                     // Tells the server it arrived, so it can fall back to Discord if it didn't.
-                    webSocket.send(JSONObject().put("type", "ack").put("id", data.optString("id")).toString())
+                    // Nor does it count as arrived if notifications are switched off, as nobody would see it.
+                    if (data.getString("type") !in setOf("ring", "notify") || Calls.canShow(app)) {
+                        webSocket.send(JSONObject().put("type", "ack").put("id", data.optString("id")).toString())
+                    }
                     safely {
                         when (data.getString("type")) {
                             "ring" -> Calls.ring(app, data.getString("text"))
@@ -429,6 +467,11 @@ object Mitauri {
                 "watch_module" -> safely { WatchLink.setModuleEnabled(app, data.getBoolean("enabled")) }
                 "get_location" -> safely { sendLocation(webSocket, data.getString("id")) }
             }
+        }
+
+        // Without this answer the connection stays half closed, and the phone looks connected but hears nothing.
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(NORMAL_CLOSURE, null)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = retry(webSocket)
@@ -458,30 +501,26 @@ object Mitauri {
         val body = JSONObject().put("listening", listening).put("sightings", sightings)
             .apply { if (QuietPlaces.isInsideAny()) put("paused", true) }
             .toString().toByteArray()
-        val request = signedRequest("presence-report", "POST", body).build()
         Thread {
             try {
-                client.newCall(request).execute().close()
-            } catch (_: IOException) {
+                client.newCall(signedRequest("presence-report", "POST", body).build()).execute().close()
+            } catch (_: Exception) {
                 // The next report follows in a minute.
             }
         }.start()
     }
 
     private fun fetchPresenceKey() {
-        val request = signedRequest("presence-key", "GET", ByteArray(0)).build()
         Thread {
             try {
-                client.newCall(request).execute().use { response ->
+                client.newCall(signedRequest("presence-key", "GET", ByteArray(0)).build()).execute().use { response ->
                     if (response.isSuccessful) {
                         val key = JSONObject(response.body!!.string()).getString("key")
                         main.post { PresenceBeacon.saveKey(app, key) }
                     }
                 }
-            } catch (_: IOException) {
-                // Tried again the next time it connects.
-            } catch (_: org.json.JSONException) {
-                // Likewise, if the answer was unreadable.
+            } catch (_: Exception) {
+                // Offline or unreadable, so it's tried again the next time it connects.
             }
         }.start()
     }
@@ -516,9 +555,8 @@ object Mitauri {
         socket?.send(JSONObject().put("type", "live_dismissed").toString())
     }
 
-    fun stopAlarm() {
-        socket?.send(JSONObject().put("type", "stop_alarm").toString())
-    }
+    /** Returns false when there's no connection to send it on. */
+    fun stopAlarm(): Boolean = socket?.send(JSONObject().put("type", "stop_alarm").toString()) ?: false
 
     private fun answerRequest(webSocket: WebSocket, data: JSONObject) {
         val answer = when (data.getString("type")) {
@@ -583,9 +621,16 @@ object Mitauri {
     private fun addMessage(message: ChatMessage) {
         messages.add(message)
         while (messages.size > HISTORY_LIMIT) messages.removeAt(0)
-        val saved = JSONArray()
-        messages.forEach { saved.put(JSONObject().put("text", it.text).put("user", it.fromUser)) }
-        history.write(saved.toString())
+        val current = messages.toList()
+        disk.execute {
+            val saved = JSONArray()
+            current.forEach { saved.put(JSONObject().put("text", it.text).put("user", it.fromUser)) }
+            try {
+                history.write(saved.toString())
+            } catch (error: Exception) {
+                Log.w("Mitauri", "The chat couldn't be saved: ${error.message}")
+            }
+        }
     }
 
     private fun loadHistory() {

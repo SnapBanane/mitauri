@@ -96,13 +96,8 @@ def _check_skills(data_dir: Path, add) -> None:
 
 def _check_proposals(data_dir: Path, add) -> None:
     waiting = [p for p in proposals.all_proposals(data_dir) if p["status"] == "ready"]
-    stuck = [p for p in proposals.all_proposals(data_dir)
-             if p["status"] == "running" and time.time() - p["created"] > 3 * proposals.RUN_TIMEOUT_SECONDS
-             and not p.get("rounds")]
     if waiting:
         add(WARN, f"{len(waiting)} proposals wait for your review: mitauri proposal list")
-    if stuck:
-        add(WARN, f"These proposals seem stuck: {', '.join(p['id'] for p in stuck)}. Discard them if so.")
 
 
 def _check_failures(data_dir: Path, add) -> None:

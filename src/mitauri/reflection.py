@@ -18,6 +18,7 @@ from pathlib import Path
 from . import modules
 from .audit import record
 from .chat_memory import ChatMemory
+from .config import write_whole
 from .skills import NEW, REFINED, REFLECTION, SkillError, Skills
 
 MODEL_ENV = "MITAURI_THINKING_MODEL"
@@ -180,8 +181,7 @@ def apply(data_dir: Path, answer: dict, now: float | None = None) -> dict:
                 "why": str(idea.get("why", "")).strip()[:MAX_IDEA_CHARS],
             })
     path = data_dir / REPORT_FILE
-    path.touch(mode=0o600, exist_ok=True)
-    path.write_text(json.dumps(report))
+    write_whole(path, json.dumps(report))
     record(data_dir, "reflection", learned=len(report["learned"]), refined=len(report["refined"]),
            retired=len(report["retired"]), ideas=len(report["ideas"]), refused=len(report["refused"]))
     return report
@@ -192,7 +192,7 @@ def last_report(data_dir: Path) -> dict:
     if not path.exists():
         return {"note": "No nightly review has run yet."}
     report = json.loads(path.read_text())
-    report["at"] = datetime.fromtimestamp(report["at"]).isoformat(timespec="minutes")
+    report["at"] = datetime.fromtimestamp(report["at"]).astimezone().isoformat(timespec="minutes")  # a server may run in UTC
     report.pop("refused", None)  # for the terminal, not for chat
     return report
 

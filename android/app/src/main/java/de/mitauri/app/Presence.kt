@@ -71,6 +71,8 @@ object PresenceBeacon {
         val hexKey = EncryptedFile(context, "presence.enc").read() ?: return
         val key = hexKey.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         val now = System.currentTimeMillis() / 1000
+        // Before anything can stop it here, so it comes back by itself after Bluetooth was off.
+        main.postDelayed(rotate, (WINDOW_SECONDS - now % WINDOW_SECONDS) * 1000)
         val advertiser = advertiser(context) ?: return
         // No name or device details: the rotating token is all anyone nearby can see.
         advertiser.startAdvertising(
@@ -87,7 +89,6 @@ object PresenceBeacon {
             callback,
         )
         running = true
-        main.postDelayed(rotate, (WINDOW_SECONDS - now % WINDOW_SECONDS) * 1000)
     }
 }
 

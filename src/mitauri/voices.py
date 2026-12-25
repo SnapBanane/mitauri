@@ -62,6 +62,11 @@ class Speaker:
 EVERYONE_IS_OWNER = Speaker(permissions.OWNER)
 
 
+def is_on() -> bool:
+    """Off unless asked for. Every voice then counts as the owner's, and stored voices are kept but not used."""
+    return os.environ.get("MITAURI_SPEAKER_ID") == "on"
+
+
 class Voices:
     def __init__(self, data_dir: Path):
         self._data_dir = data_dir
@@ -153,6 +158,17 @@ class Voices:
             db.execute("UPDATE persons SET last_seen = ? WHERE id = ?", (_now(), pid))
         return Speaker(role, name, score, pid, vector)
 
+    def preload(self) -> None:
+        """Loads the model in the background if there's a voice to recognise, so the first question doesn't wait for it."""
+        def load() -> None:
+            try:
+                self.embed(np.zeros(SAMPLE_RATE, dtype=np.float32) + 1e-4)
+            except Exception:
+                log.exception("Couldn't load the speaker model; will retry on first use")
+
+        if self.has_owner():
+            threading.Thread(target=load, daemon=True).start()
+
     def similar(self, first: np.ndarray, second: np.ndarray) -> bool:
         return float(first @ second) >= THRESHOLD
 
@@ -180,7 +196,13 @@ class Voices:
         if not path.exists():
             return
         oldest = (now or time.time()) - SCORE_LOG_DAYS * 86400
-        kept = [line for line in path.read_text().splitlines() if line and json.loads(line)["time"] >= oldest]
+        kept = []
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                if json.loads(line)["time"] >= oldest:
+                    kept.append(line)
+            except (ValueError, KeyError, TypeError):
+                continue  # cut off by a power cut, which must not stop the server from starting
         path.write_text("".join(line + "\n" for line in kept))
 
 
@@ -285,6 +307,9 @@ class Enrollment:
 
     def _sample(self, speaker: Speaker, speech_seconds: float) -> str:
         vectors = self._state["vectors"]
+        if speaker.person is not None:  # an unclear first request counted as a guest, but these sentences are clear
+            self._state = None
+            return f"Ich kenne deine Stimme schon, {speaker.name}."
         if speaker.vector is None or speech_seconds < MIN_SAMPLE_SECONDS:
             return f"Das war zu kurz. Bitte noch einmal: {SENTENCES[len(vectors)]}"
         if vectors and not self._voices.similar(vectors[0], speaker.vector):

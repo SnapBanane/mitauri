@@ -2,6 +2,7 @@
 could change without warning. Prices can be delayed, so they're not for trading."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.error import HTTPError
 from urllib.parse import quote
@@ -18,6 +19,8 @@ def parse_quote(symbol: str, data: dict) -> dict:
     if not results:
         return {"symbol": symbol, "error": "No data for this symbol."}
     meta = results[0]["meta"]
+    if meta.get("regularMarketPrice") is None or meta.get("regularMarketTime") is None:
+        return {"symbol": symbol, "error": "No price for this symbol."}
     price, previous = meta["regularMarketPrice"], meta.get("chartPreviousClose")
     return {
         "symbol": meta.get("symbol", symbol),
@@ -29,15 +32,22 @@ def parse_quote(symbol: str, data: dict) -> dict:
     }
 
 
+def _quote(symbol: str) -> dict:
+    request = Request(URL.format(symbol=quote(symbol.strip().upper(), safe="")), headers=HEADERS)
+    try:
+        with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return parse_quote(symbol, json.load(response))
+    except HTTPError as error:
+        if error.code == 404:
+            return {"symbol": symbol, "error": "No data for this symbol."}
+        return {"symbol": symbol, "error": "The stock service couldn't be reached."}
+    except (OSError, ValueError, KeyError, TypeError):  # one symbol's trouble mustn't hide the others' prices
+        return {"symbol": symbol, "error": "The stock service couldn't be reached."}
+
+
 def quotes(symbols: list[str]) -> list[dict]:
-    found = []
-    for symbol in symbols[:MAX_SYMBOLS]:
-        request = Request(URL.format(symbol=quote(symbol.upper(), safe="")), headers=HEADERS)
-        try:
-            with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
-                found.append(parse_quote(symbol, json.load(response)))
-        except HTTPError as error:
-            if error.code != 404:
-                raise
-            found.append({"symbol": symbol, "error": "No data for this symbol."})
-    return found
+    """All at once, as someone is waiting for the answer."""
+    if not symbols:
+        return []
+    with ThreadPoolExecutor(MAX_SYMBOLS) as pool:
+        return list(pool.map(_quote, symbols[:MAX_SYMBOLS]))

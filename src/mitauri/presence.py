@@ -19,6 +19,7 @@ ALLOWED_WINDOWS = 3  # the phone's timer can run late while it sleeps
 AWAY_AFTER_SECONDS = 120
 SENSOR_SILENT_AFTER_SECONDS = 30
 MAX_VALID_RSSI = 0
+MIN_VALID_RSSI = -127  # the lowest Bluetooth can report
 SMOOTHING = 0.3
 RSSI_AT_ONE_METRE = -59
 PATH_LOSS = 2.5
@@ -39,6 +40,7 @@ MAX_REPORT_SIGHTINGS = 16
 # Reports in a row, one a minute, from a listening phone that didn't hear it. A single scan can miss a beacon, which
 # used to raise a warning each time, so it takes three before one counts as left behind.
 LEFT_BEHIND_AFTER_REPORTS = 3
+MIN_MISS_SECONDS = 45  # the app also reports each time its sensors start, before a scan could have heard anything
 PHONE_REPORT_FRESH_SECONDS = 90  # the phone reports each minute, so older means it can't vouch for this moment
 
 log = logging.getLogger(__name__)
@@ -107,6 +109,7 @@ class Presence:
         self._watched = tuple(watched)
         self._left_behind: set[str] = set()
         self._misses: dict[str, int] = {}  # reports in a row that the phone didn't hear each watched beacon
+        self._miss_counted_at = 0.0
         self._phone_heard: set[str] = set()  # watched beacons the phone has heard since the server started
         self._keys = {device: device_key(key, device) for device in DEVICES}
         self._beacon_keys = {name: beacon_key(key, name) for name in beacons}
@@ -133,11 +136,11 @@ class Presence:
                 self._heartbeats[sensor] = now
                 return
             token, rssi = str(event["t"]), int(event["r"])
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
             return
         self._heartbeats[sensor] = now
         device = self._device_for(token, now)
-        if rssi >= MAX_VALID_RSSI or device is None:
+        if not MIN_VALID_RSSI <= rssi < MAX_VALID_RSSI or device is None:
             return
         self._record(sensor, device, rssi, now)
 
@@ -170,23 +173,30 @@ class Presence:
         for sighting in (sightings if isinstance(sightings, list) else [])[:MAX_REPORT_SIGHTINGS]:
             try:
                 payload, rssi = bytes.fromhex(str(sighting["p"])), int(sighting["r"])
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, OverflowError):
                 continue
             name = self._beacon_for(payload, now)
-            if name is None or rssi >= MAX_VALID_RSSI:
+            if name is None or not MIN_VALID_RSSI <= rssi < MAX_VALID_RSSI:
                 continue
             self._record(name, listener, rssi, now)
             found.add(name)
         if listener == "phone":
-            self._count_misses(found, listening, report.get("paused") is True)
+            self._count_misses(found, listening, report.get("paused") is True, now)
 
-    def _count_misses(self, found: set[str], listening: bool, paused: bool) -> None:
+    def _count_misses(self, found: set[str], listening: bool, paused: bool, now: float) -> None:
         """Counts the phone's reports in a row without each watched beacon.
 
         Only the phone counts, as it's what the user carries: a laptop at home hearing a bag left beside it says
         nothing about whether the user took it. At one of the user's quiet places, like home, the phone says it's
-        paused and nothing counts, so leaving one starts the count afresh.
+        paused and nothing counts, so leaving one starts the count afresh. So does a long gap between reports, and
+        reports right after one another count once, as they cover the same minute.
         """
+        since = now - self._miss_counted_at
+        if since > REPORTER_SILENT_AFTER_SECONDS:
+            self._misses.clear()
+        counts = since >= MIN_MISS_SECONDS
+        if counts:
+            self._miss_counted_at = now
         for name in self._watched:
             if name in found:
                 self._phone_heard.add(name)
@@ -194,7 +204,7 @@ class Presence:
                 self._left_behind.discard(name)
             elif not listening or paused:
                 self._misses[name] = 0
-            elif name in self._phone_heard:
+            elif name in self._phone_heard and counts:
                 self._misses[name] = self._misses.get(name, 0) + 1
 
     def _record(self, sensor: str, device: str, rssi: float, now: float) -> None:
@@ -273,6 +283,7 @@ class Presence:
                 log.info("Presence sensor %s connected", sensor)
                 while True:
                     self.handle_line(connection.readline().decode(errors="ignore"), sensor=sensor)
-            except OSError:
+            except Exception as error:  # unplugging raises more than OSError, and this thread is the sensor's only reader
+                log.warning("Presence sensor %s stopped, will keep trying: %s", sensor, type(error).__name__)
                 connection.close()
                 time.sleep(RECONNECT_SECONDS)

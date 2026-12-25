@@ -25,12 +25,7 @@ class MitauriService : Service() {
     override fun onCreate() {
         super.onCreate()
         Mitauri.init(this)
-        PlaceReminders.watchAll(this)
-        QuietPlaces.watchAll(this)
-        PresenceBeacon.start(this)
-        SensorListener.start(this)
-        AutoMusic.start(this)
-        WatchLink.start(this)
+        // Android stops an app that takes too long to get here, so everything else comes after it.
         val channel = NotificationChannel(CHANNEL, "Background connection", NotificationManager.IMPORTANCE_MIN)
         channel.setShowBadge(false)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
@@ -48,6 +43,12 @@ class MitauriService : Service() {
         } else {
             startForeground(1, notification)
         }
+        PlaceReminders.watchAll(this)
+        QuietPlaces.watchAll(this)
+        PresenceBeacon.start(this)
+        SensorListener.start(this)
+        AutoMusic.start(this)
+        WatchLink.start(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
     }
 

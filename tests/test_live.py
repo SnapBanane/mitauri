@@ -86,6 +86,9 @@ def test_the_live_page_needs_a_login_then_gets_history_then_live_events_with_wor
         refused = (await session.get(f"{BASE}/dashboard/live")).status
         _, first = await ask()
         await speak(session)
+        # Whether the phone got it is only known once it has it all, so the last events come just after the reply.
+        while not any(e["stage"] == "request" and e["phase"] == "end" for _, e in list(api._live_events)):
+            await asyncio.sleep(0.005)
         _, then = await ask(first["next"])
         _, nothing_new = await ask(then["next"])
         return refused, first, then, nothing_new
@@ -94,7 +97,7 @@ def test_the_live_page_needs_a_login_then_gets_history_then_live_events_with_wor
     assert refused == 401
     assert first["threshold"] > 0 and first["events"] == []
     assert [e[0]["trace"] for e in first["history"]] == ["earlier"] and "name" not in first["history"][0][1]
-    assert "history" not in then and {e["stage"] for e in then["events"]} >= {"request", "audio_received", "stt"}
+    assert "history" not in then and {e["stage"] for e in then["events"]} >= {"request", "audio_received", "stt", "delivery"}
     assert any(e.get("text") == "hallo" for e in then["events"])  # words only live
     assert nothing_new["events"] == [] and nothing_new["next"] == then["next"]
     assert "hallo" not in (tmp_path / "traces" / f"{date.today().isoformat()}.jsonl").read_text()

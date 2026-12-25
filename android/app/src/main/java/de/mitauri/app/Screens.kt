@@ -67,7 +67,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import java.time.LocalTime
@@ -207,47 +206,6 @@ fun PairScreen(onPaired: () -> Unit) {
             Modifier.fillMaxWidth().height(52.dp),
             enabled = !busy && address.isNotBlank() && code.isNotBlank(),
         ) { Text(if (busy) "Connecting…" else "Connect") }
-    }
-}
-
-@Composable
-fun DoorLoginScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    var user by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var isSet by remember { mutableStateOf(DoorLogin.isSet(context)) }
-    ScreenScaffold("Door login", onBack) {
-        Text(
-            "With a login here, saying or typing exactly \"Öffne die Tür\" or \"Tür auf\" presses the door button after 3 seconds, " +
-                "with no fingerprint, and it's logged under your name. Tap the island to cancel. It only works while this phone is unlocked. " +
-                "The login stays encrypted on this phone and is never sent to the server or Claude.",
-            color = MitauriColors.Muted, style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(18.dp))
-        if (isSet) {
-            Group { ListRow("Remove door login", "Goes back to the door app and its fingerprint", R.drawable.ic_lock, titleColor = MitauriColors.Danger, onClick = {
-                DoorLogin.clear(context)
-                isSet = false
-            }) }
-        } else {
-            OutlinedTextField(user, { user = it }, Modifier.fillMaxWidth(), label = { Text("Username") }, singleLine = true)
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-            )
-            Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = {
-                    DoorLogin.save(context, user, password)
-                    user = ""
-                    password = ""
-                    isSet = true
-                },
-                Modifier.fillMaxWidth(),
-                enabled = user.isNotBlank() && password.isNotBlank(),
-            ) { Text("Save login") }
-        }
     }
 }
 
@@ -869,8 +827,6 @@ fun SettingsScreen(
     onModules: () -> Unit,
     onAutoMusic: () -> Unit,
     onWatch: () -> Unit,
-    onDoorLogin: () -> Unit,
-    doorLoginSet: Boolean,
     onDisconnect: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -893,8 +849,6 @@ fun SettingsScreen(
         SectionLabel("Privacy")
         Group {
             ListRow("Memories and privacy", "What Marlin knows about you", R.drawable.ic_lock, onClick = onMemories) { Icon(R.drawable.ic_chevron, null, size = 20) }
-            Divider()
-            ListRow("Door login", if (doorLoginSet) "Saying \"Öffne die Tür\" opens the door" else "Off: the door app and its fingerprint are used", R.drawable.ic_door, onClick = onDoorLogin) { Icon(R.drawable.ic_chevron, null, size = 20) }
             Divider()
             ListRow("Notifications", "Which apps Marlin may read", R.drawable.ic_bell, onClick = onNotifications) { Icon(R.drawable.ic_chevron, null, size = 20) }
         }

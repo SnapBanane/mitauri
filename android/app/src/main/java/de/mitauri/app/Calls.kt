@@ -149,6 +149,10 @@ object Calls {
     /** Stops the ringing because the call was answered or declined, and any alarm with it. */
     fun end() {
         Mitauri.stopAlarm()
+        stopRinging()
+    }
+
+    private fun stopRinging() {
         main.removeCallbacks(giveUp)
         app?.getSystemService(NotificationManager::class.java)?.cancel(CALL_NOTIFICATION)
         onEnded?.invoke()
@@ -158,7 +162,7 @@ object Calls {
 
     private fun missed(context: Context) {
         val text = reason
-        end()
+        stopRinging() // Not the alarm: nobody answering can mean they're still asleep.
         notify(context, "Missed call", text.ifBlank { "Marlin tried to reach you." })
     }
 
@@ -188,6 +192,10 @@ object Calls {
             .notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
     }
 
+    /** Whether a call or reminder would be seen, so the server can use another way if not. */
+    fun canShow(context: Context): Boolean =
+        context.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
     private fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         // Alarm audio, because a call you asked for should get through a silent phone.
@@ -210,8 +218,9 @@ object Calls {
 class AlarmStopReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Mitauri.init(context)
-        Mitauri.stopAlarm()
-        Calls.alarmOver(context)
+        // This can be what starts the app. A new connection sends it as soon as it's open.
+        Mitauri.connectIfNeeded()
+        if (Mitauri.stopAlarm()) Calls.alarmOver(context)
     }
 }
 

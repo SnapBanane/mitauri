@@ -3,6 +3,7 @@ requests are spaced out and repeated. Only the search text and, if asked, a roug
 
 import json
 import math
+import threading
 import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -19,7 +20,8 @@ SEARCH_BOX_DEGREES = (0.05, 0.1, 0.3)
 FAR_KM = 40
 ROUTE_MODES = {"driving": "car", "cycling": "bike", "walking": "foot"}
 
-_last_search = 0.0
+_next_search = 0.0
+_search_lock = threading.Lock()
 _cache: dict[tuple, tuple[float, list[dict]]] = {}
 
 
@@ -51,15 +53,15 @@ def parse_places(results: list, near: tuple[float, float] | None) -> list[dict]:
 
 
 def _request(params: dict, near: tuple[float, float] | None) -> list[dict]:
-    global _last_search
+    global _next_search
     key = tuple(sorted(params.items()))
     cached = _cache.get(key)
     if cached and cached[0] > time.time():
         return parse_places(cached[1], near)
-    wait = _last_search + MIN_SECONDS_BETWEEN_SEARCHES - time.time()
-    if wait > 0:
-        time.sleep(wait)
-    _last_search = time.time()
+    with _search_lock:  # only books the next free moment, so searches at the same time still keep their distance
+        moment = max(time.time(), _next_search)
+        _next_search = moment + MIN_SECONDS_BETWEEN_SEARCHES
+    time.sleep(max(0, moment - time.time()))
     results = _get(f"{SEARCH_URL}?{urlencode(params)}")
     _cache[key] = (time.time() + CACHE_SECONDS, results)
     return parse_places(results, near)

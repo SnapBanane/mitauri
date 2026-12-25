@@ -16,9 +16,9 @@ def get_location() -> dict:
     return toolbox.ask_server("/location")
 
 
-def _closest_place(query: str, allow_far: bool) -> tuple[dict | None, str]:
+def _closest_place(query: str, allow_far: bool, near: tuple[float, float] | None = None) -> tuple[dict | None, str]:
     """A place near the phone, or why not. Far ones need asking, so nothing silently lands in another city."""
-    near = toolbox.phone_position()
+    near = near or toolbox.phone_position()
     found = geo.search(query, near, limit=1)
     if not found:
         return None, f"I couldn't find {query}."
@@ -62,7 +62,13 @@ def travel_time(
     after the user confirmed a destination that was reported as far away.
     """
     try:
-        target, problem = _closest_place(destination, allow_far)
+        here = None
+        if not origin:  # asked for only once, as each fix can take the phone seconds
+            position = toolbox.ask_server("/location")
+            if "latitude" not in position:
+                return position
+            here = (position["latitude"], position["longitude"])
+        target, problem = _closest_place(destination, allow_far, here)
         if target is None:
             return {"error": problem}
         end = (target["latitude"], target["longitude"])
@@ -72,14 +78,14 @@ def travel_time(
                 return {"error": f"I couldn't find {origin}."}
             start = (starts[0]["latitude"], starts[0]["longitude"])
         else:
-            position = toolbox.ask_server("/location")
-            if "latitude" not in position:
-                return position
-            start = (position["latitude"], position["longitude"])
+            start = here
         found = geo.route(start, end, mode)
         if found is None:
             return {"error": "No route was found."}
-        return {**found, "to": target["name"], "note": "Without live traffic.", "credit": geo.ATTRIBUTION}
+        note = "Without live traffic."
+        if here:
+            note += " The start is rounded to about a kilometre for privacy, so a short distance can be well off."
+        return {**found, "to": target["name"], "note": note, "credit": geo.ATTRIBUTION}
     except (OSError, ValueError):
         return {"error": "The route service couldn't be reached."}
 

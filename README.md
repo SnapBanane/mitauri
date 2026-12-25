@@ -58,15 +58,9 @@ can't be reached. A call that's over 15 minutes late becomes a normal reminder i
 
 ## Door
 
-Add your door login under Settings > Door login. Then saying or typing exactly "Öffne die Tür" or "Tür auf"
-presses the door button after 3 seconds, with no fingerprint. Tap the island to cancel. Openings are logged
-under your name by the building's system, so:
-
-- These exact phrases go straight to the phone, without Claude, so nothing Claude reads can trigger it.
-- It works only on an unlocked phone, never presses twice, and ignores repeats for 30 seconds.
-- The login stays encrypted on the phone and never reaches the server or Claude.
-
-Without a login, or for other wording, Mitauri opens the door app, and its fingerprint check decides.
+Saying or typing "Öffne die Tür" or "Tür auf" opens the door app, and its fingerprint check decides. These exact
+phrases go straight to the phone, without Claude. It works only on an unlocked phone, and Mitauri never presses the
+door button itself.
 
 ## Notifications
 
@@ -183,7 +177,7 @@ privacy. "New chat" doesn't delete it.
 
 ## How you write
 
-Mitauri learns how you write so that replies sound like you, not like an assistant. It uses your messages to it, your
+Marlin itself speaks like a calm, dry butler. It learns how you write so that messages it writes for you sound like you. It uses your messages to it, your
 own lines when an allowed app's notification includes them, and any WhatsApp chat you share with it: export a chat
 without media, share it to "Learn my writing style" and pick which sender is you. Only your own lines leave the phone;
 everyone else's stay out. Lines that look like codes, passwords or links are skipped. They stay in the private data
@@ -316,7 +310,8 @@ mitauri-desk say                                                     # checks th
 ```
 
 `%LOCALAPPDATA%\mitauri-desk\settings.json` picks the microphone and speaker by part of their name, Kokoro's voice and
-speed, and how eager the wake words are. The computer gets its own key, which may only use `/voice`. The wake-word
+speed, and how eager the wake words are. The computer gets its own key, which may only use `/voice`, and `/voice-prepare` to start the hearing during the pause at the
+end of a sentence. The wake-word
 models are CC BY-NC-SA 4.0 (openWakeWord) and Apache-2.0 (sherpa-onnx), fine for personal use. Local speech recognition
 on an RTX 3060 Ti was only 0.04 s faster than Groq for short commands but held 1.1 GB of video memory all the time,
 so Groq stays.
@@ -362,6 +357,17 @@ The words only go to live listeners in memory, such as a status page that's open
 ```bash
 jq -c 'select(.phase=="end") | [.source, .stage, .ms, .status]' ~/.local/share/mitauri/traces/$(date +%F).jsonl
 ```
+
+`uv run mitauri speed` sums the last 7 days up: the median and the slowest tenth for hearing, Claude's first words, each
+tool and each spoken sentence. It shows numbers and tool names only.
+
+## Staying fast
+
+One Claude process stays running, because starting one takes most of a second and loses Claude's prompt cache. A new fact
+or skill therefore goes along with the next message instead of restarting it. After 10 minutes without a message, the
+process gets a fresh prompt, and a conversation over 50,000 tokens is summed up, since all of it is sent again with every
+message and after every tool. Set `MITAURI_COMPACT_TOKENS` in `secrets.env` to change that, or to 0 to never do it.
+Whatever you delete or switch off still takes effect at once. Tools that only look something up can run at the same time.
 
 ## Phone app
 
@@ -435,7 +441,10 @@ Apache-2.0. The German front end (misaki with espeak-ng) is the one they were tr
 
 ### Who is speaking
 
-Mitauri can recognise your voice in voice mode, and only the voices of people who agreed. Say "Mitauri, lern meine
+This is off, so every voice counts as yours: anyone who can talk to your unlocked phone or your desk computer can use
+everything Mitauri can. Voices you've stored are kept. Set `MITAURI_SPEAKER_ID=on` in `secrets.env` to turn it on.
+
+Mitauri can then recognise your voice in voice mode, and only the voices of people who agreed. Say "Marlin, lern meine
 Stimme": it explains what it stores, waits for your "Ja", asks your name and has you repeat four sentences, about 30
 seconds. Each recording becomes an embedding, 192 numbers from which the voice can't be rebuilt, and is dropped right
 away. "Vergiss meine Stimme" deletes the voice of whoever says it. The first voice becomes the owner; anyone enrolled

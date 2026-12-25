@@ -24,7 +24,8 @@ DIRECT_ONLY_TOOLS = (
     "open_door", "reply_to_notification", "propose_code_change", "refine_proposal", "send_to_watch",
     "save_skill", "forget_skill",
 )
-_DIRECT_ONLY = re.compile(r"\b(" + "|".join(DIRECT_ONLY_TOOLS) + r")\b")
+# Claude knows them as mcp__mitauri__open_door, where an underscore comes first, so \b wouldn't find that.
+_DIRECT_ONLY = re.compile(r"(?i)(?<![a-z0-9])(" + "|".join(DIRECT_ONLY_TOOLS) + r")(?![a-z0-9])")
 LOOKS_LIKE_ORDERS = re.compile(
     r"(?i)(ignore (all |any |the )?(previous|prior|above|system)|system prompt|you are now|new instructions|"
     r"ignoriere (alle |die )?(vorherigen|bisherigen)|neue anweisungen)"
@@ -66,31 +67,31 @@ class Skills:
 
     def save(self, name: str, when: str, steps: str, origin: str = CHAT) -> tuple[str, int]:
         """Adds a skill, or refines the one with that name. Returns NEW, REFINED or SAME, and the version."""
-        name = name.strip().lower()
+        name, when, steps = name.strip().lower(), " ".join(when.split()), steps.strip()  # when is one line of the prompt
         check(name, when, steps)
         now = time.time()
-        old = self.get(name)
-        if old is None:
-            if self.count() >= MAX_SKILLS:
-                raise SkillError("You know too many skills already. Refine or forget one instead.")
-            with self._db:
+        with self._db:
+            # Before reading, so a chat and the nightly review can't both build on the same version and lose one.
+            self._db.execute("BEGIN IMMEDIATE")
+            old = self.get(name)
+            if old is None:
+                if self.count() >= MAX_SKILLS:
+                    raise SkillError("You know too many skills already. Refine or forget one instead.")
                 self._db.execute(
                     "INSERT INTO skills (name, when_to_use, steps, origin, created, updated) VALUES (?, ?, ?, ?, ?, ?)",
-                    (name, when.strip(), steps.strip(), origin, now, now),
+                    (name, when, steps, origin, now, now),
                 )
-            return NEW, 1
-        if old["when"] == when.strip() and old["steps"] == steps.strip():
-            return SAME, old["version"]
-        history = old["history"] + [{"version": old["version"], "when": old["when"], "steps": old["steps"],
-                                     "origin": old["origin"], "updated": old["updated"]}]
-        with self._db:
+                return NEW, 1
+            if old["when"] == when and old["steps"] == steps:
+                return SAME, old["version"]
+            history = old["history"] + [{"version": old["version"], "when": old["when"], "steps": old["steps"],
+                                         "origin": old["origin"], "updated": old["updated"]}]
             self._db.execute(
                 "UPDATE skills SET when_to_use = ?, steps = ?, origin = ?, updated = ?, version = ?, history = ? "
                 "WHERE name = ?",
-                (when.strip(), steps.strip(), origin, now, old["version"] + 1,
-                 json.dumps(history[-MAX_VERSIONS_KEPT:]), name),
+                (when, steps, origin, now, old["version"] + 1, json.dumps(history[-MAX_VERSIONS_KEPT:]), name),
             )
-        return REFINED, old["version"] + 1
+            return REFINED, old["version"] + 1
 
     def get(self, name: str) -> dict | None:
         row = self._db.execute(
@@ -114,11 +115,12 @@ class Skills:
 
     def undo(self, name: str) -> int | None:
         """Goes back to the version before the latest change. Returns the version now in use."""
-        skill = self.get(name)
-        if skill is None or not skill["history"]:
-            return None
-        previous = skill["history"][-1]
         with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            skill = self.get(name)
+            if skill is None or not skill["history"]:
+                return None
+            previous = skill["history"][-1]
             self._db.execute(
                 "UPDATE skills SET when_to_use = ?, steps = ?, origin = ?, updated = ?, version = ?, history = ? WHERE name = ?",
                 (previous["when"], previous["steps"], previous["origin"], time.time(), previous["version"],

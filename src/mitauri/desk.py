@@ -37,6 +37,7 @@ FRAMES_PER_SECOND = RATE // FRAME
 PREROLL_FRAMES = 5 * FRAMES_PER_SECOND  # kept in memory only, for sentences that end in "Jarvis"
 GAP_FRAMES = 6  # this much quiet (0.5 s) separates one sentence from the one before
 END_FRAMES = 11  # and this much after speech ends the recording (0.9 s)
+PREPARE_FRAMES = 3  # after 0.24 s of quiet the server already starts hearing, so the rest of the wait hides that time
 WAIT_FRAMES = 4 * FRAMES_PER_SECOND  # after "Hey Jarvis", how long to wait for the question
 MAX_FRAMES = 15 * FRAMES_PER_SECOND
 MIN_LEVEL = 250.0  # int16 RMS below which nothing counts as speech, however quiet the room
@@ -109,6 +110,11 @@ class Endpointer:
         self.heard_speech = heard_speech
         self.quiet = 0
         self.frames = 0
+
+    @property
+    def pausing(self) -> bool:
+        """True once per pause, early in it: probably the end, but the speaker may still go on."""
+        return self.heard_speech and self.quiet == PREPARE_FRAMES
 
     def done(self, value: float) -> bool:
         self.frames += 1
@@ -290,6 +296,17 @@ class Mouth:
 
 # Talking to the server
 
+def prepare(server: str, device: str, key, pcm: bytes) -> None:
+    """Lets the server start hearing before the recording ends. It acts on nothing until ask() sends the whole one."""
+    from .listener import auth_header
+    headers = {"X-Mitauri-Auth": auth_header(key, device, "POST", "/voice-prepare", pcm)}
+    try:
+        with urlopen(Request(f"http://{server}:{API_PORT}/voice-prepare", data=pcm, headers=headers), timeout=5):
+            pass
+    except (URLError, OSError):
+        pass  # only saves time; the recording that follows still gets heard
+
+
 def ask(server: str, device: str, key, pcm: bytes):
     """Yields the server's events: the transcript, each sentence of the reply, and the whole reply at the end."""
     from .listener import auth_header
@@ -370,6 +387,9 @@ def listen(directory: Path) -> None:
             end = Endpointer(floor, heard_speech=woke == "jarvis")
             while not end.done(level(frame := frames.get())):
                 recording.append(frame)
+                if end.pausing:
+                    threading.Thread(target=prepare, daemon=True, args=(
+                        config["server"], config["device"], key, np.concatenate(recording).tobytes())).start()
             recording.append(frame)
             threading.Thread(target=answer, daemon=True,
                              args=(config["server"], config["device"], key, np.concatenate(recording).tobytes(), mouth)).start()
