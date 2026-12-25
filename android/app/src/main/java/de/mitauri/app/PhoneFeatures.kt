@@ -11,8 +11,10 @@ import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
 import java.security.SecureRandom
 import java.time.LocalTime
 
@@ -32,6 +34,20 @@ object Door {
         } catch (_: RuntimeException) {
             "The door app couldn't be opened."
         }
+    }
+
+    /** For the exact spoken or typed door phrases, which never go through Claude. */
+    fun command(context: Context) {
+        val result = open(context).substringBefore(" The door")
+        Mitauri.addVoiceReply(result, false)
+        Toast.makeText(context, result, Toast.LENGTH_SHORT).show()
+    }
+
+    /** Earlier versions could keep a door login on the phone. Nothing uses it any more. */
+    fun forgetOldLogin(context: Context) {
+        if (!context.getSharedPreferences("door_login", Context.MODE_PRIVATE).contains("data")) return
+        context.deleteSharedPreferences("door_login")
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry("mitauri-door")
     }
 }
 

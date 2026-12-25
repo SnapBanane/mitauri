@@ -37,6 +37,8 @@ VOICES = {
 }
 WAITING = {"de": "Moment.", "en": "One moment."}  # said when Claude goes to a tool without a word
 SAMPLE_RATE = 16_000
+OPUS_RATE = 24_000
+OPUS_BITS_PER_SECOND = 32_000
 VOICE_CACHE_SIZE = 64  # phrases like "Moment, ich denke kurz nach" come back often, and stay in memory only
 VOICE_CACHE_MAX_CHARS = 60
 CONFIDENT_LANGUAGE = 0.8
@@ -44,6 +46,7 @@ GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_MODEL = "whisper-large-v3"
 GROQ_TIMEOUT_SECONDS = 3.0
 GROQ_SECOND_TRY_SECONDS = 0.8  # it normally answers in 0.3 s but can take 3, so a slow answer gets raced
+GROQ_KEEPALIVE_SECONDS = 300  # httpx hangs up after 5 s, so nearly every question paid for a new TLS handshake
 GROQ_REST_SECONDS = 60  # after a failure, so an outage doesn't add the timeout to every request
 PARAKEET_MODEL = "nemo-parakeet-tdt-0.6b-v3"
 SHORT_CLIP_SECONDS = 2.0  # counts the bit of silence the filter keeps around the words
@@ -97,6 +100,27 @@ def flac_bytes(audio: np.ndarray) -> bytes:
     return buffer.getvalue()
 
 
+def opus_bytes(wav: bytes) -> bytes:
+    """A voice as Ogg/Opus: about a tenth of the WAV, which matters on the home upload and on mobile data.
+
+    Takes about 20 ms for a 2 s sentence. 32 kbit/s is far more than a single voice needs."""
+    import av
+    with wave.open(io.BytesIO(wav)) as source:
+        rate = source.getframerate()
+        samples = np.frombuffer(source.readframes(source.getnframes()), dtype=np.int16).reshape(1, -1)
+    buffer = io.BytesIO()
+    with av.open(buffer, "w", format="ogg") as file:
+        stream = file.add_stream("libopus", rate=OPUS_RATE, layout="mono", options={"application": "voip", "compression_level": "5"})
+        stream.bit_rate = OPUS_BITS_PER_SECOND
+        resampler = av.AudioResampler("s16", "mono", OPUS_RATE)
+        frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="mono")
+        frame.sample_rate = rate
+        for resampled in [*resampler.resample(frame), *resampler.resample(None)]:
+            file.mux(stream.encode(resampled))
+        file.mux(stream.encode(None))
+    return buffer.getvalue()
+
+
 def voice_files(language: str) -> tuple[str, str]:
     """Where a voice lives. Medium is for small servers: a sentence took 3.15 s with high and 0.40 s with medium on 2 Arm cores."""
     quality = "medium" if os.environ.get("MITAURI_VOICE_QUALITY") == "medium" else "high"
@@ -140,7 +164,8 @@ class Speech:
         # Taken out of the environment, so Claude and the tools it starts never inherit the key.
         key = os.environ.pop("MITAURI_GROQ_API_KEY", "")
         self._groq_key = key if engine == "groq" else ""
-        self._groq_client = httpx.Client(timeout=GROQ_TIMEOUT_SECONDS)
+        self._groq_client = httpx.Client(
+            timeout=GROQ_TIMEOUT_SECONDS, limits=httpx.Limits(keepalive_expiry=GROQ_KEEPALIVE_SECONDS))
         self._groq_rests_until = 0.0
         self._groq_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="groq")
         self._voice_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()

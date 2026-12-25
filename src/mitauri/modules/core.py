@@ -48,9 +48,16 @@ def think_harder(problem: str) -> str:
 def remember(fact: str) -> str:
     """Save a lasting fact or preference about the user."""
     memory = Memory(data_dir() / "memory.db")
+    fact = " ".join(fact.split())  # the prompt lists one fact a line
+    if not fact:
+        return "Not saved: there's no text."
     if len(fact) > MAX_TEXT_CHARS:
         return "Not saved: that's too long. Shorten it."
-    if len(memory.all()) >= MAX_FACTS:
+    facts = memory.all()
+    for number, known in facts:
+        if known.casefold() == fact.casefold():
+            return f"Already saved as [{number}]."
+    if len(facts) >= MAX_FACTS:
         return "Not saved: memory is full. Ask the user what to forget."
     return f"Saved as [{memory.add(fact)}]."
 

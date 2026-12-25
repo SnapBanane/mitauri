@@ -1,6 +1,7 @@
 """Forecasts from Open-Meteo, which needs no account. It only ever gets a rough position."""
 
 import json
+import time
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -8,6 +9,7 @@ URL = "https://api.open-meteo.com/v1/forecast"
 TIMEOUT_SECONDS = 15
 HOURS = 12
 RAIN_LIKELY_PERCENT = 50
+CACHE_SECONDS = 600
 CODES = {
     0: "klar", 1: "meist klar", 2: "teils bewölkt", 3: "bewölkt", 45: "Nebel", 48: "Nebel",
     51: "leichter Niesel", 53: "Niesel", 55: "starker Niesel", 56: "gefrierender Niesel", 57: "gefrierender Niesel",
@@ -16,6 +18,8 @@ CODES = {
     80: "leichte Schauer", 81: "Schauer", 82: "starke Schauer", 85: "Schneeschauer", 86: "Schneeschauer",
     95: "Gewitter", 96: "Gewitter mit Hagel", 99: "Gewitter mit Hagel",
 }
+
+_cache: dict[tuple[float, float], tuple[float, dict]] = {}
 
 
 def rough(value: float) -> float:
@@ -39,13 +43,23 @@ def parse_forecast(data: dict, now_hour: str | None = None) -> list[dict]:
 
 
 def forecast(latitude: float, longitude: float, now_hour: str | None = None) -> list[dict]:
+    place = rough(latitude), rough(longitude)
+    kept, data = _cache.get(place, (0.0, {}))
+    if kept <= time.time():
+        data = _fetch(place)
+        if data.get("hourly"):
+            _cache[place] = time.time() + CACHE_SECONDS, data
+    return parse_forecast(data, now_hour)
+
+
+def _fetch(place: tuple[float, float]) -> dict:
     query = urlencode({
-        "latitude": rough(latitude), "longitude": rough(longitude),
+        "latitude": place[0], "longitude": place[1],
         "hourly": "temperature_2m,precipitation_probability,weather_code",
         "forecast_days": 2, "timezone": "Europe/Berlin",
     })
     with urlopen(f"{URL}?{query}", timeout=TIMEOUT_SECONDS) as response:
-        return parse_forecast(json.load(response), now_hour)
+        return json.load(response)
 
 
 def rain_tip(hours: list[dict]) -> str | None:

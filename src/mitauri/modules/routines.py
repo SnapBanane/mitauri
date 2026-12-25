@@ -17,7 +17,7 @@ def add_routine(task: str, at: str, days: str = "") -> str:
     """Set up a recurring task you carry out yourself, and the result goes to the user's phone.
 
     task is the request to yourself, like "Check my calendar for tomorrow and tell me what to prepare". at is the local
-    time as HH:MM. days is a comma list like "mon,wed,fri", or empty for every day.
+    time as HH:MM. days is a comma list like "mon,wed,fri", with no ranges, or empty for every day.
     """
     if len(task) > MAX_TASK_CHARS:
         return "Not set: that's too long. Shorten it."

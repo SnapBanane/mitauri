@@ -5,6 +5,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..config import write_whole
+
 SETTINGS_FILE = "modules.json"
 
 
@@ -92,7 +94,7 @@ def set_enabled(data_dir: Path, name: str, enabled: bool) -> None:
         raise ValueError(f"{module.label} can't be switched off.")
     disabled = _disabled(data_dir)
     disabled = disabled - {name} if enabled else disabled | {name}
-    (data_dir / SETTINGS_FILE).write_text(json.dumps({"disabled": sorted(disabled)}))
+    write_whole(data_dir / SETTINGS_FILE, json.dumps({"disabled": sorted(disabled)}))
 
 
 def listing(data_dir: Path) -> list[dict]:

@@ -23,6 +23,8 @@ def leave_alert(origin: str, destination: str, arrive_by: str, walk_minutes: int
         if moment.tzinfo is None:
             return "Not set: the time needs a UTC offset."
         plan = transit.leave_plan(origin, destination, moment, walk_minutes)
+    except transit.StopNotFound as error:
+        return f"Not set: {error}"
     except (OSError, ValueError):
         return "Not set: the timetable service couldn't be reached."
     if plan is None:
@@ -58,7 +60,7 @@ def next_departures(stop: str, line: str | None = None) -> dict:
 def plan_trip(origin: str, destination: str, arrive_by: str | None = None) -> dict:
     """Bus and train connections in the VRR region between two stops, including the city in names.
 
-    arrive_by is an optional RFC 3339 timestamp, in local time. It doesn't include walking to the
+    arrive_by is an optional timestamp, in local time unless it has a UTC offset. It doesn't include walking to the
     first stop, so ask how long that takes before saying when to leave.
     """
     try:

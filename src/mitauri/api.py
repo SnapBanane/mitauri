@@ -17,7 +17,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from . import app_update, dashboard, instant, modules, permissions, reflection, style, trace, wake
 from .audit import record
@@ -28,7 +28,7 @@ from .reminders import Reminders
 from .skills import Skills
 from .style import StyleLearner
 from .config import API_PORT, LOCATION_TIMEOUT_SECONDS, load_token  # noqa: F401
-from .speech import WAITING, only_speech
+from .speech import WAITING, only_speech, opus_bytes
 from . import voices as voices_module
 from .voices import EVERYONE_IS_OWNER, Enrollment, Speaker, typed_reply
 
@@ -72,6 +72,7 @@ MAX_PREPARES_PER_MINUTE = 8  # each one can reach Groq, which allows 20 requests
 LOOPBACK = ("127.0.0.1", "::1")
 DEVICE = web.RequestKey("device", str)
 INTERNAL_PATHS = ("/location", "/door", "/notifications", "/reply", "/place-reminders", "/quiet-places", "/presence", "/alarm-notice", "/island", "/watch", "/app-update-notice")
+MAX_LATE_REPLIES = 10
 MAX_REPLY_CHARS = 1_000
 MAX_WATCH_TITLE_CHARS = 40
 MAX_WATCH_TEXT_CHARS = 250
@@ -195,11 +196,15 @@ class Api:
         self._watch_sends: list[float] = []
         self._learning = False
         self._instant_notes: list[str] = []
-        self._prepared: tuple[bytes, int, float, asyncio.Task] | None = None
+        self._prepared: tuple[bytes, int, float, asyncio.Task, asyncio.Task] | None = None  # the last two: words and speaker
         self._prepare_times: list[float] = []
         self._turn = asyncio.Lock()  # one conversation turn at a time, so a send permission can't reach another turn
         self._phone: web.WebSocketResponse | None = None
+        self._phone_device: str | None = None
+        self._sockets: dict[str, web.WebSocketResponse] = {}  # each device's newest connection
+        self._late_replies: dict[str, deque[dict]] = {}  # finished while the phone was reconnecting; memory only
         self._pending: dict[str, asyncio.Future] = {}
+        self._asked_on: dict[str, web.WebSocketResponse] = {}  # the connection each pending request went out on
         self._tasks: set[asyncio.Task] = set()
         self._runner: web.AppRunner | None = None
         self._dashboard = dashboard.Access(data_dir)
@@ -269,6 +274,12 @@ class Api:
         if self._stop_live:
             self._stop_live()
         if self._runner:
+            # The server otherwise waits up to two minutes for a connected phone to hang up by itself.
+            if self._phone is not None and not self._phone.closed:
+                try:
+                    await asyncio.wait_for(self._phone.close(code=WSCloseCode.GOING_AWAY), 2)
+                except Exception:  # whatever is wrong with that connection, the rest still has to stop
+                    log.info("The phone's connection didn't close cleanly")
             await self._runner.cleanup()
 
     @web.middleware
@@ -291,14 +302,16 @@ class Api:
             if address in LOOPBACK and hmac.compare_digest(supplied.encode(), f"Bearer {self._internal_token}".encode()):
                 return await handler(request)
             self._reject(address)
-        device = self._devices.verify(
-            request.headers.get("X-Mitauri-Auth", ""), request.method, request.path, await request.read()
-        )
+        try:
+            body = await request.read()
+        except ConnectionError:
+            raise web.HTTPBadRequest() from None  # taken back halfway, as the app does when the user speaks on
+        device = self._devices.verify(request.headers.get("X-Mitauri-Auth", ""), request.method, request.path, body)
         if device is None:
             self._reject(address)
         if self._devices.listener_name(device) and request.path != "/presence-report":
             self._reject(address)
-        if self._devices.is_desk(device) and request.path != "/voice":
+        if self._devices.is_desk(device) and request.path not in ("/voice", "/voice-prepare"):
             self._reject(address)  # a desk computer can speak with Mitauri and nothing else
         request[DEVICE] = device
         return await handler(request)
@@ -322,6 +335,7 @@ class Api:
 
     async def _on_forget_device(self, request: web.Request) -> web.Response:
         self._devices.remove(request[DEVICE])
+        self._late_replies.pop(request[DEVICE], None)
         record(self._data_dir, "device_removed", device=request[DEVICE])
         return web.json_response({"removed": True})
 
@@ -377,48 +391,122 @@ class Api:
 
     async def _on_reset_conversation(self, _: web.Request) -> web.Response:
         self._brain.reset()
+        self._instant_notes = []  # they belong to the old conversation, like replies still waiting to be sent
+        self._late_replies.clear()
         record(self._data_dir, "conversation_reset")
         return web.json_response({"reset": True})
 
     async def _on_phone(self, request: web.Request) -> web.WebSocketResponse:
         socket = web.WebSocketResponse(max_msg_size=MAX_MESSAGE_CHARS * 4)  # the app pings rarely, to save battery
         await socket.prepare(request)
-        self._phone = socket
+        device = request[DEVICE]
+        if old := self._sockets.get(device):
+            # The app drops its old connection before opening a new one, even if that never reached this side.
+            self._end_requests_on(old)
+            self._in_background(old.close())
+        self._sockets[device] = self._phone = socket
+        self._phone_device = device
         self._phone_since = time.time()
+        try:
+            await self._welcome(socket, device)
+            log.info("Phone connected")
+            async for message in socket:
+                if message.type != WSMsgType.TEXT:
+                    continue
+                if device not in self._devices.all():
+                    break  # unpaired since it connected
+                try:
+                    self._on_phone_message(socket, device, json.loads(message.data))
+                except (ValueError, KeyError, TypeError):
+                    log.warning("Ignored a malformed message from the phone")
+        except ConnectionError:
+            pass  # gone again already
+        finally:
+            self._end_requests_on(socket)
+            if self._sockets.get(device) is socket:
+                del self._sockets[device]
+            if self._phone is socket:
+                self._phone = None
+                self._phone_gone_at = time.time()
+            log.info("Phone disconnected")
+        return socket
+
+    async def _welcome(self, socket: web.WebSocketResponse, device: str) -> None:
+        """What the phone missed while it was away."""
         if self._live and self._live["until"] > time.time():
             await socket.send_json({
                 "type": "live_show", "id": "resend", "text": self._live["title"],
                 "until": self._live["until"], "detail": self._live["detail"],
             })
-        log.info("Phone connected")
-        async for message in socket:
-            if message.type != WSMsgType.TEXT:
-                continue
-            try:
-                self._on_phone_message(socket, json.loads(message.data))
-            except (ValueError, KeyError, TypeError):
-                log.warning("Ignored a malformed message from the phone")
-        if self._phone is socket:
-            self._phone = None
-            self._phone_gone_at = time.time()
-        log.info("Phone disconnected")
-        return socket
+        late = self._late_replies.get(device)
+        while late:
+            await socket.send_json(late[0])
+            late.popleft()
 
-    def _on_phone_message(self, socket: web.WebSocketResponse, data: dict) -> None:
+    def _end_requests_on(self, socket: web.WebSocketResponse) -> None:
+        """The app answers on the connection it was asked on, so once that ends, nobody needs to wait for the timeout."""
+        for request_id, asked_on in self._asked_on.items():
+            if asked_on is socket and not self._pending[request_id].done():
+                self._pending[request_id].set_exception(ConnectionResetError("the phone disconnected"))
+
+    def _in_background(self, work) -> None:
+        """Keeps a reference, as asyncio can drop a task nobody holds, and logs a failure instead of losing it."""
+        def finished(task: asyncio.Task) -> None:
+            self._tasks.discard(task)
+            if not task.cancelled() and (error := task.exception()) and not isinstance(error, ConnectionError):
+                log.error("A background task failed", exc_info=error)
+
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(finished)
+
+    async def _send_reply(self, device: str, message_id: str, text: str) -> bool:
+        """Answers on whichever connection the phone has by now. If it has none, the reply waits for the next one."""
+        reply = {"type": "reply", "id": message_id, "text": text}
+        socket = self._sockets.get(device)
+        if socket is not None and not socket.closed:
+            try:
+                await socket.send_json(reply)
+                return True
+            except ConnectionError:
+                pass
+        if device in self._devices.all():
+            self._late_replies.setdefault(device, deque(maxlen=MAX_LATE_REPLIES)).append(reply)
+        return False
+
+    def _open_phone(self) -> web.WebSocketResponse | None:
+        """The connected phone, unless it was unpaired since."""
+        if self._phone is None or self._phone.closed:
+            return None
+        if self._phone_device is not None and self._phone_device not in self._devices.all():
+            self._in_background(self._phone.close())
+            self._phone, self._phone_gone_at = None, time.time()
+            return None
+        return self._phone
+
+    async def _request(self, phone: web.WebSocketResponse, timeout: float, **message) -> dict:
+        """Sends the phone one request and returns its answer. Raises TimeoutError or ConnectionError without one."""
+        request_id = uuid.uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self._pending[request_id], self._asked_on[request_id] = future, phone
+        try:
+            await phone.send_json({"id": request_id, **message})
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            del self._pending[request_id], self._asked_on[request_id]
+
+    def _on_phone_message(self, socket: web.WebSocketResponse, device: str, data: dict) -> None:
         if data["type"] == "message":
             if len(data["text"]) > MAX_MESSAGE_CHARS:
                 raise ValueError("message too long")
             if wake.is_ringing(self._data_dir) and is_stop_command(data["text"]):
                 wake.request_stop(self._data_dir)
-                data = {**data, "text": ""}
-                asyncio.create_task(socket.send_json({"type": "reply", "id": data["id"], "text": "Wecker aus. Guten Morgen!"}))
+                self._in_background(self._send_reply(device, data["id"], "Wecker aus. Guten Morgen!"))
                 return
             # A separate task, because answering may need this socket to fetch the location.
-            task = asyncio.create_task(self._answer(socket, data["id"], data["text"]))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._in_background(self._answer(device, data["id"], data["text"]))
         elif data["type"] == "watch_module_query":
-            asyncio.create_task(socket.send_json({"type": "watch_module", "enabled": modules.is_enabled(self._data_dir, "watch")}))
+            self._in_background(socket.send_json({"type": "watch_module", "enabled": modules.is_enabled(self._data_dir, "watch")}))
         elif data["type"] == "stop_alarm":
             wake.request_stop(self._data_dir)
         elif data["type"] == "live_dismissed":
@@ -430,32 +518,31 @@ class Api:
             if future and not future.done():
                 future.set_result(data)
 
-    async def _answer(self, socket: web.WebSocketResponse, message_id: str, text: str) -> None:
+    async def _answer(self, device: str, message_id: str, text: str) -> None:
         with trace.request("app"):
             trace.emit("message", chars=len(text), live={"text": text})
-            await self._answer_traced(socket, message_id, text)
+            await self._answer_traced(device, message_id, text)
 
-    async def _answer_traced(self, socket: web.WebSocketResponse, message_id: str, text: str) -> None:
+    async def _answer_traced(self, device: str, message_id: str, text: str) -> None:
         if is_door_command(text) and modules.is_enabled(self._data_dir, "door"):
             # Goes straight to the phone. Claude isn't involved, so nothing it reads can trigger this.
             record(self._data_dir, "door_command", via="text")
             trace.emit("door")
-            if not socket.closed:
+            socket = self._sockets.get(device)
+            if socket is not None and not socket.closed:  # never held back: a door must not open minutes later
                 await socket.send_json({"type": "door_command"})
                 # The phone reports what really happened, as it can still refuse or be cancelled.
-                await socket.send_json({"type": "reply", "id": message_id, "text": "Einen Moment, die Tür."})
+                await self._send_reply(device, message_id, "Einen Moment, die Tür.")
             return
         self._keep_style_lines(style.MITAURI, [text])
         if self._voices and (how := typed_reply(text)):
             trace.emit("voices")
-            if not socket.closed:
-                await socket.send_json({"type": "reply", "id": message_id, "text": how})
+            await self._send_reply(device, message_id, how)
             return
         if answer := await self._instant_reply(text):
             trace.emit("instant")
-            if not socket.closed:
-                await socket.send_json({"type": "reply", "id": message_id, "text": answer[0]})
-            trace.emit("delivery", status="ok" if not socket.closed else "error", live={"text": answer[0]})
+            sent = await self._send_reply(device, message_id, answer[0])
+            trace.emit("delivery", status="ok" if sent else "error", live={"text": answer[0]})
             return
         async with self._turn:
             # Decided from the typed words, which outside text can't change. It's good for one send, for this message.
@@ -466,11 +553,19 @@ class Api:
             except BrainError as error:
                 log.warning("A chat reply failed")
                 reply = f"Something went wrong: {error}"
+            except Exception:  # whatever it was, the app is still showing that Mitauri is thinking
+                log.exception("A chat reply failed")
+                reply = "Something went wrong."
             finally:
                 self._may_send_once = False
-        if not socket.closed:
-            await socket.send_json({"type": "reply", "id": message_id, "text": reply})
-        trace.emit("delivery", status="ok" if not socket.closed else "error", live={"text": reply})
+        sent = await self._send_reply(device, message_id, reply)
+        trace.emit("delivery", status="ok" if sent else "error", live={"text": reply})
+
+    async def ask(self, text: str) -> str:
+        """For what Mitauri asks on its own, like a routine. It takes a turn like any message, so while it runs, a send
+        permission from what the user types can't reach it."""
+        async with self._turn:
+            return await self._brain.ask(text)
 
     def _keep_style_lines(self, source: str, lines: list[str], learn_now: bool = False) -> None:
         self._style.add(source, lines)
@@ -528,22 +623,16 @@ class Api:
 
     async def deliver(self, kind: str, text: str, **fields) -> bool:
         """Sends a call or reminder to the phone. Returns whether the phone confirmed it arrived."""
-        phone = self._phone
-        if phone is None or phone.closed:
+        phone = self._open_phone()
+        if phone is None:
             return False
-        delivery_id = uuid.uuid4().hex
-        future = asyncio.get_running_loop().create_future()
-        self._pending[delivery_id] = future
         with trace.stage("delivery", kind=kind) as info:
             try:
-                await phone.send_json({"type": kind, "id": delivery_id, "text": text, **fields})
-                await asyncio.wait_for(future, DELIVERY_TIMEOUT_SECONDS)
+                await self._request(phone, DELIVERY_TIMEOUT_SECONDS, type=kind, text=text, **fields)
                 return True
             except (TimeoutError, ConnectionError):
                 info["status"] = "error"
                 return False
-            finally:
-                del self._pending[delivery_id]
 
     async def _on_app_update(self, _: web.Request) -> web.Response:
         return web.json_response(app_update.latest(self._data_dir) or {})
@@ -612,47 +701,58 @@ class Api:
             return text
         return "[Answered directly before this message, for context only:\n" + "\n".join(notes) + "]\n" + text
 
-    async def _voice_event(self, phrase: str, language: str, speak: bool = True) -> dict:
+    async def _voice_event(self, phrase: str, language: str, voice: str = "wav") -> dict:
+        """voice is wav, opus, or client for a computer that speaks the sentence itself."""
         event = {"sentence": phrase}
-        if not speak:
-            return event  # the computer that asked speaks the sentence itself
+        if voice == "client":
+            return event
         try:
             audio = await asyncio.to_thread(self._speech.synthesize, phrase, language)
+            if voice == "opus":
+                audio = await asyncio.to_thread(opus_bytes, audio)
             event["audio"] = base64.b64encode(audio).decode()
         except Exception:
             log.exception("Couldn't make the voice, so the phone will ask for it")  # it uses /speak then
         return event
 
     async def _on_voice_prepare(self, request: web.Request) -> web.Response:
-        """Starts hearing during the pause at the end of a sentence. Only /voice ever acts on the result."""
+        """Starts hearing, and finding who speaks, during the pause at the end of a sentence. Only /voice ever acts on it."""
         pcm = await request.read()
         now = time.monotonic()
         self._prepare_times = [t for t in self._prepare_times if now - t < 60]
         if pcm and len(self._prepare_times) < MAX_PREPARES_PER_MINUTE:
             self._prepare_times.append(now)
-            task = asyncio.create_task(asyncio.to_thread(self._speech.transcribe, pcm))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
-            task.add_done_callback(lambda done: done.cancelled() or done.exception())  # /voice hears again if it failed
-            self._prepared = (hashlib.sha256(pcm).digest(), len(pcm), now, task)
+            words = asyncio.create_task(asyncio.to_thread(self._speech.transcribe, pcm))
+            speaker = asyncio.create_task(self._find_speaker(pcm))
+            for task in (words, speaker):
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())  # /voice does it again if it failed
+            self._prepared = (hashlib.sha256(pcm).digest(), len(pcm), now, words, speaker)
         return web.Response(status=202)
 
-    async def _hear(self, pcm: bytes) -> tuple[str, str]:
-        """Uses what was prepared, if this recording is that audio plus the short quiet end."""
+    def _take_prepared(self, pcm: bytes) -> tuple[asyncio.Task | None, asyncio.Task | None]:
+        """What was prepared, words and speaker, if this recording is that audio plus the short quiet end.
+
+        Always both or neither, so the speaker found is the one who said the words that get acted on."""
         prepared, self._prepared = self._prepared, None
         if prepared:
-            digest, size, when, task = prepared
-            usable = (
+            digest, size, when, words, speaker = prepared
+            if (
                 time.monotonic() - when < PREPARED_MAX_AGE_SECONDS
                 and 0 <= len(pcm) - size <= PREPARED_MAX_TAIL_BYTES
                 and hashlib.sha256(pcm[:size]).digest() == digest
-            )
-            if usable:
-                trace.note(prepared=True)
-                try:
-                    return await task
-                except Exception:
-                    log.warning("Preparing failed, so this recording is heard again")
+            ):
+                return words, speaker
+        return None, None
+
+    async def _hear(self, pcm: bytes, prepared: asyncio.Task | None = None) -> tuple[str, str]:
+        if prepared:
+            trace.note(prepared=True)
+            try:
+                return await prepared
+            except Exception:
+                log.warning("Preparing failed, so this recording is heard again")
         return await asyncio.to_thread(self._speech.transcribe, pcm)
 
     async def _on_voice(self, request: web.Request) -> web.StreamResponse:
@@ -662,15 +762,17 @@ class Api:
 
     async def _voice(self, request: web.Request) -> web.StreamResponse:
         started = time.monotonic()
-        # A desk computer has its own, faster voice, so it gets the sentences without audio.
-        speak = request.headers.get("X-Mitauri-Voice") != "client"
+        # A desk computer has its own, faster voice, so it gets the sentences without audio. Older apps only play WAV.
+        voice = "client" if request.headers.get("X-Mitauri-Voice") == "client" else (
+            "opus" if request.headers.get("X-Mitauri-Audio") == "opus" else "wav")
         desk = self._devices.is_desk(request[DEVICE])
         pcm = await request.read()
         # Only how much audio came, never the audio itself.
         trace.emit("audio_received", bytes=len(pcm), seconds=round(len(pcm) / PCM_BYTES_PER_SECOND, 2))
         # Who is speaking is found while Groq hears what was said, so it adds no wait.
-        hearing = asyncio.create_task(self._heard(pcm))
-        speaker, speech_seconds = await self._who(pcm)
+        words, known = self._take_prepared(pcm)
+        hearing = asyncio.create_task(self._heard(pcm, words))
+        speaker, speech_seconds = await self._who(pcm, known)
         transcript, language = await hearing
         if desk:
             transcript = without_wake_word(transcript)
@@ -690,11 +792,11 @@ class Api:
         elif transcript and self._enrollment and (answer := self._enrollment.handle(transcript, speaker, speech_seconds)):
             trace.emit("voices")  # enrolling or forgetting a voice, never through Claude
             reply = answer
-            await phone.send(await self._voice_event(answer, "de", speak))
+            await phone.send(await self._voice_event(answer, "de", voice))
         elif is_door_command(transcript) and modules.is_enabled(self._data_dir, "door"):
             if desk:
                 reply = "Die Tür öffne ich nur über dein Handy, weil es deinen Fingerabdruck braucht."
-                await phone.send(await self._voice_event(reply, "de", speak))
+                await phone.send(await self._voice_event(reply, "de", voice))
             elif permissions.allows(speaker.role, "door"):
                 record(self._data_dir, "door_command", via="voice")
                 trace.emit("door")
@@ -703,17 +805,17 @@ class Api:
                 record(self._data_dir, "door_refused", via="voice")
                 trace.emit("door", status="refused")
                 reply = "Die Tür öffne ich nur für meinen Nutzer."
-                await phone.send(await self._voice_event(reply, "de", speak))
+                await phone.send(await self._voice_event(reply, "de", voice))
         elif transcript and (answer := await self._instant_reply(transcript, speaker)):
             trace.emit("instant")
             reply = answer[0]
-            await phone.send(await self._voice_event(*answer, speak))
+            await phone.send(await self._voice_event(*answer, voice))
             log.info("Voice timing: heard in %.2f s, answered instantly at %.2f s", heard, time.monotonic() - started)
         elif transcript:
             splitter = SentenceSplitter()
             phrases: asyncio.Queue[str | None] = asyncio.Queue()
             # Voices are made while Claude is still writing, and travel with the text to save a second request.
-            voicing = asyncio.create_task(self._send_voices(phone, phrases, language, speak))
+            voicing = asyncio.create_task(self._send_voices(phone, phrases, language, voice))
             first_words = None
             brain, message = self._brain_for(speaker, transcript)
             # Speech never gets a send permission, as a recognised voice is still no proof, so nobody nearby can send as the user.
@@ -741,6 +843,10 @@ class Api:
                     log.warning("A chat reply failed")
                     reply = f"Something went wrong: {error}"
                     phrases.put_nowait(reply)
+                except Exception:  # whatever it was, the user is waiting for an answer
+                    log.exception("A chat reply failed")
+                    reply = "Da ist etwas schiefgelaufen."
+                    phrases.put_nowait(reply)
                 finally:
                     phrases.put_nowait(None)
             await voicing
@@ -751,20 +857,29 @@ class Api:
         trace.emit("delivery", status="ok" if phone.is_open else "error", live={"text": reply.strip()})
         return response
 
-    async def _heard(self, pcm: bytes) -> tuple[str, str]:
+    async def _heard(self, pcm: bytes, prepared: asyncio.Task | None = None) -> tuple[str, str]:
         with trace.stage("stt") as info:
-            transcript, language = await self._hear(pcm)
+            transcript, language = await self._hear(pcm, prepared)
             info.update(chars=len(transcript), language=language, live={"text": transcript})
         return transcript, language
 
-    async def _who(self, pcm: bytes) -> tuple[Speaker, float]:
+    async def _find_speaker(self, pcm: bytes) -> tuple[Speaker, float]:
+        if self._voices is None:
+            return EVERYONE_IS_OWNER, 0.0
+
+        def find() -> tuple[Speaker, float]:
+            speech = only_speech(np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768)
+            return self._voices.identify(speech, self._enrollment.active), len(speech) / 16_000
+        return await asyncio.to_thread(find)
+
+    async def _who(self, pcm: bytes, prepared: asyncio.Task | None = None) -> tuple[Speaker, float]:
         """The speaker, and how many seconds of speech the recording had."""
         if self._voices is None:
             return EVERYONE_IS_OWNER, 0.0
+        speech_seconds = 0.0
         with trace.stage("speaker_id") as info:
-            speech = await asyncio.to_thread(only_speech, np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32) / 32768)
             try:
-                speaker = await asyncio.to_thread(self._voices.identify, speech, self._enrollment.active)
+                speaker, speech_seconds = await (prepared or self._find_speaker(pcm))
             except Exception:
                 log.exception("Couldn't recognise the voice")
                 info["status"] = "error"
@@ -773,7 +888,7 @@ class Api:
             # The score is kept for tuning the threshold; the name only shows live.
             info.update(role=speaker.role, score=None if speaker.score is None else round(speaker.score, 3),
                         live={"name": speaker.name})
-        return speaker, len(speech) / 16_000
+        return speaker, speech_seconds
 
     def _brain_for(self, speaker: Speaker, transcript: str):
         """The owner's Brain and conversation, or the guests' one, and the message saying who speaks."""
@@ -785,11 +900,11 @@ class Api:
         self._guest_spoke_at = time.monotonic()
         return self._guest_brain, f"[Sprecher: {speaker.label()}, ohne Zugriff auf die Daten deines Nutzers]\n{transcript}"
 
-    async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str, speak: bool = True) -> None:
+    async def _send_voices(self, phone: _PhoneStream, phrases: asyncio.Queue, language: str, voice: str = "wav") -> None:
         first = True
         while (phrase := await phrases.get()) is not None:
             if phone.is_open:
-                event = await self._voice_event(phrase, language, speak)
+                event = await self._voice_event(phrase, language, voice)
                 await phone.send(event)
                 if first and "audio" in event and (current := trace.current()):
                     first = False
@@ -807,19 +922,13 @@ class Api:
         return web.Response(body=audio, content_type="audio/wav")
 
     async def _ask_phone(self, kind: str, **fields) -> web.Response:
-        phone = self._phone
-        if phone is None or phone.closed:
+        phone = self._open_phone()
+        if phone is None:
             return web.json_response({"error": "The Mitauri app is not connected."}, status=503)
-        request_id = uuid.uuid4().hex
-        future = asyncio.get_running_loop().create_future()
-        self._pending[request_id] = future
         try:
-            await phone.send_json({"type": kind, "id": request_id, **fields})
-            answer = await asyncio.wait_for(future, DELIVERY_TIMEOUT_SECONDS)
+            answer = await self._request(phone, DELIVERY_TIMEOUT_SECONDS, type=kind, **fields)
         except (TimeoutError, ConnectionError):
             return web.json_response({"error": "The phone didn't answer in time."}, status=504)
-        finally:
-            del self._pending[request_id]
         answer.pop("id", None)
         answer.pop("type", None)
         record(self._data_dir, "phone_request", kind=kind, ok="error" not in answer)
@@ -939,8 +1048,10 @@ class Api:
             after = int(request.query.get("after", "-1"))
         except ValueError:
             raise web.HTTPBadRequest() from None
-        self._live_viewed_at = time.monotonic()
         with self._live_lock:
+            if time.monotonic() - self._live_viewed_at > LIVE_VIEWER_SECONDS:
+                self._live_events.clear()  # nothing may have happened since the last page closed, so they're still here
+            self._live_viewed_at = time.monotonic()
             events = [event for number, event in self._live_events if number > after] if after >= 0 else []
             latest = self._live_number
         body = {"threshold": voices_module.THRESHOLD, "next": latest, "events": events}
@@ -1085,20 +1196,14 @@ class Api:
         return await self._ask_phone("send_reply" if direct else "ask_to_reply", notification=notification, text=text)
 
     async def _on_location_request(self, _: web.Request) -> web.Response:
-        phone = self._phone
-        if phone is None or phone.closed:
+        phone = self._open_phone()
+        if phone is None:
             return web.json_response({"error": "The Mitauri app is not connected."}, status=503)
         record(self._data_dir, "location_requested")
-        request_id = uuid.uuid4().hex
-        future = asyncio.get_running_loop().create_future()
-        self._pending[request_id] = future
         try:
-            await phone.send_json({"type": "get_location", "id": request_id})
-            data = await asyncio.wait_for(future, LOCATION_TIMEOUT_SECONDS)
+            data = await self._request(phone, LOCATION_TIMEOUT_SECONDS, type="get_location")
         except (TimeoutError, ConnectionError):
             return web.json_response({"error": "The phone didn't send a location in time."}, status=504)
-        finally:
-            del self._pending[request_id]
         if data.get("error"):
             return web.json_response({"error": str(data["error"])}, status=502)
         return web.json_response(

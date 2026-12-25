@@ -106,18 +106,36 @@ def test_reset_starts_new_session(tmp_path):
     assert "--resume" not in (tmp_path / "args").read_text()
 
 
-def test_new_fact_restarts_process_with_it(tmp_path):
-    brain = make_brain(tmp_path, reply())
+def test_new_fact_goes_along_with_the_next_message_without_a_restart(tmp_path):
+    brain = make_brain(tmp_path, f"printf '%s\\n' \"$line\" >> {tmp_path}/lines\n{reply()}")
 
     async def go():
         await brain.ask("one")
         brain._memory.add("likes tea")
         await brain.ask("two")
+        await brain.ask("three")
         await brain.close()
 
     asyncio.run(go())
-    assert starts(tmp_path) == 2
-    assert "likes tea" in (tmp_path / "args").read_text()
+    assert starts(tmp_path) == 1
+    one, two, three = (tmp_path / "lines").read_text().splitlines()
+    assert "likes tea" in two and "likes tea" not in one + three  # said once
+
+
+def test_a_forgotten_fact_restarts_the_process_at_once(tmp_path):
+    brain = make_brain(tmp_path, reply())
+    fact = brain._memory.add("likes tea")
+
+    async def go():
+        await brain.ask("one")
+        brain._memory.remove(fact)
+        (tmp_path / "args").write_text("")
+        await brain.ask("two")
+        await brain.close()
+
+    asyncio.run(go())
+    assert starts(tmp_path) == 1
+    assert "likes tea" not in (tmp_path / "args").read_text()
 
 
 def test_process_that_died_while_idle_gets_a_retry(tmp_path):
@@ -604,6 +622,7 @@ def test_best_trip_is_the_latest_that_arrives_in_time():
 
 def test_trip_alert_rechecks_and_schedules_the_real_time(tmp_path, monkeypatch):
     bot, _ = bot_with_phone(tmp_path, FakePhone(True))
+    monkeypatch.setattr(bot, "_rain_tip", lambda _: "")  # it would ask the real timetable service where the stop is
     leave = datetime.now(timezone.utc) + timedelta(minutes=10)
     monkeypatch.setattr(transit, "leave_plan", lambda *a: {"leave": leave, "trip": "S 1 ab A um 12:00"})
     alert = {"origin": "A", "destination": "B", "arrive_by": leave.isoformat(), "walk": 5,
@@ -618,6 +637,7 @@ def test_trip_alert_rechecks_and_schedules_the_real_time(tmp_path, monkeypatch):
 
 def test_trip_alert_survives_a_timetable_outage(tmp_path, monkeypatch):
     bot, discord_messages = bot_with_phone(tmp_path, FakePhone(True))
+    monkeypatch.setattr(bot, "_rain_tip", lambda _: "")  # it would ask the real timetable service where the stop is
     def down(*_):
         raise OSError("down")
     monkeypatch.setattr(transit, "leave_plan", down)
@@ -1326,7 +1346,7 @@ def test_plan_asks_again_only_when_something_changed_and_failure_keeps_the_setti
     monkeypatch.setattr(wake_planner, "decide", lambda *a: asks.append(1) or answers.pop(0))
     lessons = [lesson(number, 2300)]
     settings = wake.load_settings(tmp_path)
-    now = datetime.now(BERLIN)
+    now = datetime.now(BERLIN).replace(hour=12)
     asyncio.run(bot._plan_next_wake(lessons, now, settings))
     assert wake_planner.load_plans(tmp_path) == {} and phone.sent == []
     asyncio.run(bot._plan_next_wake(lessons, now, settings))
@@ -1634,7 +1654,7 @@ def test_calendar_tools_update_and_delete_events_by_id(monkeypatch):
     assert calendar.update_event("e1") == "Nothing to change."
     assert calendar.update_event("e1", summary="Neu", start="2026-12-01T10:00:00+01:00") == "Updated: link"
     assert calls[-1] == ("patch", {"calendarId": "primary", "eventId": "e1",
-                                   "body": {"summary": "Neu", "start": {"dateTime": "2026-12-01T10:00:00+01:00"}}})
+                                   "body": {"summary": "Neu", "start": {"dateTime": "2026-12-01T10:00:00+01:00", "date": None}}})
     assert calendar.delete_event("s1") == "Deleted." and calls[-1][0] == "delete"
     calendar.create_event("Sport", "a", "b", recurrence="RRULE:FREQ=WEEKLY;BYDAY=MO")
     assert calls[-1][1]["body"]["recurrence"] == ["RRULE:FREQ=WEEKLY;BYDAY=MO"]

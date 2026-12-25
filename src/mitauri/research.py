@@ -11,13 +11,14 @@ import time
 import uuid
 from pathlib import Path
 
-from .config import data_dir
+from .config import data_dir, write_whole
 
 MAX_QUESTION_CHARS = 2_000
 MAX_REPORT_CHARS = 20_000
 MAX_PER_DAY = 5
 RETENTION_DAYS = 30
 RUN_TIMEOUT_SECONDS = 900
+CUT_OFF_SECONDS = RUN_TIMEOUT_SECONDS + 120  # still "running" after this means a restart killed it
 PROMPT = """Research this question and write a clear report in the question's language:
 
 {question}
@@ -32,11 +33,14 @@ def _root(directory: Path | None = None) -> Path:
 
 
 def _state(job: Path) -> dict:
-    return json.loads((job / "state.json").read_text())
+    state = json.loads((job / "state.json").read_text())
+    if state["status"] == "running" and time.time() - state["created"] > CUT_OFF_SECONDS:
+        state |= {"status": "failed", "report": "It stopped before finishing."}
+    return state
 
 
 def _save(job: Path, **changes) -> None:
-    (job / "state.json").write_text(json.dumps({**_state(job), **changes}))
+    write_whole(job / "state.json", json.dumps({**_state(job), **changes}))
 
 
 def all_jobs(directory: Path | None = None) -> list[dict]:
@@ -49,7 +53,7 @@ def all_jobs(directory: Path | None = None) -> list[dict]:
             continue
         state = _state(job)
         if state["created"] < time.time() - RETENTION_DAYS * 86_400:
-            shutil.rmtree(job)
+            shutil.rmtree(job, ignore_errors=True)  # the server and a tool may both be at it
         else:
             jobs.append(state | {"id": job.name})
     return sorted(jobs, key=lambda s: s["created"])
@@ -66,7 +70,7 @@ def create(question: str, directory: Path | None = None) -> tuple[str | None, st
     job_id = uuid.uuid4().hex[:8]
     job = _root(directory) / job_id
     (job / "empty").mkdir(parents=True)
-    (job / "state.json").write_text(json.dumps({
+    write_whole(job / "state.json", json.dumps({
         "question": question, "status": "running", "created": time.time(), "report": "", "told": False,
     }))
     return job_id, ""

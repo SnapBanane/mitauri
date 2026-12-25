@@ -16,7 +16,8 @@ if [[ "${1:-}" == "--remove" ]]; then
 fi
 
 for package in "${PACKAGES[@]}"; do
-    if [[ -n "$(adb shell pm path "$package")" ]] && ! adb shell dumpsys package "$package" | grep -q 'versionName=placeholder'; then
+    # Not grep -q, which stops reading at the match: adb then fails to write the rest, and pipefail calls that no match.
+    if [[ -n "$(adb shell pm path "$package")" ]] && ! adb shell dumpsys package "$package" | grep 'versionName=placeholder' >/dev/null; then
         echo "The real $package is installed. Uninstall it first, then run this again." >&2
         exit 1
     fi

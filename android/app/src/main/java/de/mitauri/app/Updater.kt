@@ -35,6 +35,8 @@ object Updater {
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private var lastAutomatic = 0L
+
+    @Volatile
     private var offered = 0L // Asked for once, so saying no doesn't mean being asked at every check.
 
     var status by mutableStateOf("")
@@ -71,16 +73,26 @@ object Updater {
                         if (byHand) show("Up to date")
                     }
                     // Installing closes the app, so never in the middle of something.
-                    !byHand && (MainActivity.isVisible || VoiceMode.isListening || VoiceMode.afterExchange != null) -> Unit
+                    !byHand && isInUse() -> Unit
                     !byHand && offered == code -> Unit
                     else -> {
                         val name = info.getString("version_name")
                         show("Downloading $name...")
                         val apk = download(app, info.getString("sha256"), info.getLong("size"))
                         checkFile(app, apk, code)
+                        // The download can take minutes. It stays here, so the next check only has to install it.
+                        if (!byHand && isInUse()) {
+                            show("")
+                            return@execute
+                        }
                         offered = code
                         show("Installing $name...")
-                        install(app, apk)
+                        try {
+                            install(app, apk)
+                        } catch (error: Exception) {
+                            offered = 0 // Nobody was asked, so the next check may try again.
+                            throw error
+                        }
                     }
                 }
             } catch (error: Exception) {
@@ -90,6 +102,8 @@ object Updater {
         }
     }
 
+    private fun isInUse() = MainActivity.isVisible || VoiceMode.isBusy || VoiceMode.afterExchange != null
+
     private fun show(text: String) = main.post { status = text }
 
     // In its own folder, because that folder is all the system installer can be given access to.
@@ -97,6 +111,7 @@ object Updater {
 
     private fun download(app: Context, sha256: String, size: Long): File {
         val file = updateFile(app)
+        if (file.length() == size && sha256Of(file) == sha256) return file // Kept from the last check.
         val digest = MessageDigest.getInstance("SHA-256")
         Mitauri.downloadUpdate { input ->
             file.outputStream().use { output ->
@@ -115,6 +130,19 @@ object Updater {
             throw IOException("The download was damaged")
         }
         return file
+    }
+
+    private fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun checkFile(app: Context, apk: File, code: Long) {

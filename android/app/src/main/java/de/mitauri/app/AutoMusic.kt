@@ -61,7 +61,7 @@ object AutoMusic {
     private val connectedAt = mutableMapOf<String, Long>()
     private val play = Runnable { startIfAllowed() }
     private val check = Runnable { openSpotifyIfSilent() }
-    private val pressPlay = Runnable { startPlaying() }
+    private val pressPlay = Runnable { if (app?.let(::whyNot) == null) startPlaying() }
 
     var seen by mutableStateOf(emptySet<String>())
         private set
@@ -169,6 +169,14 @@ object AutoMusic {
             report("The headphones disconnected again")
             return
         }
+        whyNot(context)?.let { return report("Didn't start: $it") }
+        report("Starting Spotify")
+        startPlaying()
+        main.postDelayed(check, CHECK_MILLIS)
+    }
+
+    /** What stands in the way of starting music right now, or null. */
+    private fun whyNot(context: Context): String? {
         val audio = context.getSystemService(AudioManager::class.java)
         val inCall = audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_IN_COMMUNICATION ||
             audio.mode == AudioManager.MODE_RINGTONE
@@ -176,20 +184,13 @@ object AutoMusic {
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val canSee = canSeeOpenApp(context)
         val open = if (inUse && canSee) openApp(context) else null
-        if (!autoMusicMayStart(inUse, canSee, open, inCall, audio.isMusicActive)) {
-            report(
-                when {
-                    inCall -> "Didn't start: a call is on"
-                    audio.isMusicActive -> "Didn't start: something's already playing"
-                    !canSee -> "Didn't start: usage access is off"
-                    else -> "Didn't start: WhatsApp is open"
-                },
-            )
-            return
+        if (autoMusicMayStart(inUse, canSee, open, inCall, audio.isMusicActive)) return null
+        return when {
+            inCall -> "a call is on"
+            audio.isMusicActive -> "something's already playing"
+            !canSee -> "usage access is off"
+            else -> "WhatsApp is open"
         }
-        report("Starting Spotify")
-        startPlaying()
-        main.postDelayed(check, CHECK_MILLIS)
     }
 
     private fun startPlaying() {
@@ -212,6 +213,8 @@ object AutoMusic {
             report("Spotify is playing")
             return
         }
+        // Seconds have passed, in which a call or WhatsApp can have come up.
+        whyNot(context)?.let { return report("Didn't open Spotify: $it") }
         val open = context.packageManager.getLaunchIntentForPackage(Music.PACKAGE)
         if (open == null) {
             report("Spotify can't be found on this phone")

@@ -23,7 +23,7 @@ from .presence import DEFAULT_SENSOR, Presence, beacon_key, load_key, parse_beac
 from .reminders import Reminders
 from .chat_memory import MODEL as SEARCH_MODEL
 from .speech import GROQ_MODEL, VOICES, WHISPER_THREADS, Speech, kokoro_speed, kokoro_voice, speech_engine, tts_engine, voice_files
-from .voices import Voices
+from .voices import Voices, is_on as speaker_id_is_on
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +65,8 @@ def main() -> None:
     voice_command.add_argument("name", nargs="?")
     voice_command.add_argument("role", nargs="?", choices=["family", "friend"])
     commands.add_parser("reflect", help="run the nightly review now, using one Claude request")
+    speed_command = commands.add_parser("speed", help="show where the time goes in spoken requests, from the last days")
+    speed_command.add_argument("--days", type=int, default=7, choices=range(1, 8), metavar="1-7")
     ask = commands.add_parser("ask", help="send one message from the terminal")
     ask.add_argument("message")
     args = parser.parse_args()
@@ -118,7 +120,7 @@ def main() -> None:
 
     if args.command == "unpair":
         removed = Devices(config.data_dir).remove(args.device)
-        print("Removed. Restart the server to end any open connection." if removed else "No such device.")
+        print("Removed. A connection it still has open ends as soon as it's used." if removed else "No such device.")
         return
 
     if args.command == "modules":
@@ -152,6 +154,11 @@ def main() -> None:
                 print(f"{args.name} now broadcasts. Add it to MITAURI_PRESENCE_BEACONS and restart Mitauri.")
                 return
         raise SystemExit("The sensor didn't confirm the key. Is its firmware current, and is the port free?")
+    if args.command == "speed":
+        from . import speed
+        print(speed.report(config.data_dir, args.days))
+        return
+
     if args.command == "wake-test":
         # Only here, in a terminal: it's loud, and it may be in a bedroom.
         settings = wake.load_settings(config.data_dir)
@@ -160,6 +167,7 @@ def main() -> None:
         reached = alarm_notice(config.data_dir, over=False, text="Test des Weckers")
         print("Phone notification:", "sent" if reached else "not delivered. Is the server running and the phone connected?")
         try:
+            wake.clear_stop(config.data_dir)
             wake.play(settings["device"], audio, wake.wav_seconds(audio), settings["volume"], config.data_dir, repeats=1)
         except KeyboardInterrupt:
             pass
@@ -273,9 +281,13 @@ def main() -> None:
     history = ChatMemory(config.data_dir / "chat_memory.db")
     voices = Voices(config.data_dir)
     voices.prune_scores()
+    if speaker_id_is_on():
+        voices.preload()
+    else:
+        voices = None
     api = Api(brain, load_token(config.data_dir), config.data_dir, speech, memory, presence, history,
               voices, Brain(config, memory, guest=True))
-    bot = MitauriBot(int(user_id), Brain(config, memory, limited=True), reminders, config, api, brain, speech, memory)
+    bot = MitauriBot(int(user_id), Brain(config, memory, limited=True), reminders, config, api, api, speech, memory)
     bot.presence, bot.watched_labels = presence, watched
     api.discord_ready = lambda: bot.is_ready() and not bot.is_closed()
     try:
@@ -316,7 +328,10 @@ def review_proposal(action: str, proposal_id: str | None, feedback: str = "") ->
     elif action == "patch":
         print(proposals.diff(proposal_id), end="")
     elif action == "discard":
-        proposals.discard(proposal_id)
+        try:
+            proposals.discard(proposal_id)
+        except ValueError as error:
+            raise SystemExit(str(error))
         print("Discarded.")
     elif action == "test":
         state = next((p for p in proposals.all_proposals() if p["id"] == proposal_id), None)
@@ -446,13 +461,28 @@ async def ask_once(brain: Brain, message: str) -> str:
         await brain.close()
 
 
+async def connect_discord(bot, token: str) -> None:
+    """Runs until the bot stops. Once logged in, discord.py reconnects by itself, but it gives up if the first login
+    fails, and Discord being down must not take voice, reminders and alarms along."""
+    import aiohttp
+    import discord
+    from . import bot as bot_module
+    while True:
+        try:
+            return await bot.start(token)
+        except (OSError, aiohttp.ClientError, discord.HTTPException) as error:  # a wrong token still ends it
+            log.warning("Discord can't be reached, will keep trying: %s", type(error).__name__)
+            await asyncio.sleep(bot_module.DISCORD_RETRY_SECONDS)
+
+
 async def serve(bot, token: str, api: Api, brain: Brain) -> None:
     host = os.environ.get("MITAURI_API_HOST")
     await api.start(["127.0.0.1", host] if host else ["127.0.0.1"])
     await brain.warm()
     try:
         async with bot:
-            await bot.start(token)
+            bot.start_schedule()
+            await connect_discord(bot, token)
     finally:
         await api.stop()
         await brain.close()
