@@ -102,7 +102,7 @@ object Calls {
         )
         val notification = Notification.Builder(application, CALL_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Mitauri is calling")
+            .setContentTitle("Marlin is calling")
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setFullScreenIntent(pending, true)
@@ -159,7 +159,7 @@ object Calls {
     private fun missed(context: Context) {
         val text = reason
         end()
-        notify(context, "Missed call", text.ifBlank { "Mitauri tried to reach you." })
+        notify(context, "Missed call", text.ifBlank { "Marlin tried to reach you." })
     }
 
     /** A reminder's text stays hidden on the lock screen until the phone is unlocked. */
@@ -171,7 +171,7 @@ object Calls {
         )
         val hidden = Notification.Builder(application, REMINDER_CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Mitauri")
+            .setContentTitle("Marlin")
             .setContentText("You have a reminder")
             .build()
         val notification = Notification.Builder(application, REMINDER_CHANNEL)
@@ -191,7 +191,7 @@ object Calls {
     private fun createChannels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
         // Alarm audio, because a call you asked for should get through a silent phone.
-        val calls = NotificationChannel(CALL_CHANNEL, "Calls from Mitauri", NotificationManager.IMPORTANCE_HIGH).apply {
+        val calls = NotificationChannel(CALL_CHANNEL, "Calls from Marlin", NotificationManager.IMPORTANCE_HIGH).apply {
             setSound(
                 RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE),
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
@@ -340,7 +340,7 @@ private fun CallScreen(
             Spacer(Modifier.weight(0.55f))
             RippleOrb(state)
             Spacer(Modifier.height(40.dp))
-            Text("Mitauri", fontSize = 38.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp)
+            Text("Marlin", fontSize = 38.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp)
             Spacer(Modifier.height(10.dp))
             AnimatedContent(state, transitionSpec = { fadeIn(tween(250)) togetherWith fadeOut(tween(150)) }, label = "status") {
                 when (it) {

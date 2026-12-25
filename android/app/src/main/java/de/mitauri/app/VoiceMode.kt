@@ -238,7 +238,7 @@ object VoiceMode {
                 // Whatever the server sent, never stay stuck on Thinking.
                 if (!answered) main.post { if (current == session) fail("The server needs a restart") }
             } catch (_: Exception) {
-                main.post { if (current == session) fail("Mitauri is offline") }
+                main.post { if (current == session) fail("Marlin is offline") }
             }
         }
     }

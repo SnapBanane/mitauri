@@ -155,7 +155,7 @@ def main() -> None:
     if args.command == "wake-test":
         # Only here, in a terminal: it's loud, and it may be in a bedroom.
         settings = wake.load_settings(config.data_dir)
-        audio = wake.with_tone(Speech(config.data_dir).synthesize("Das ist ein Test von Mitauri. Guten Morgen!", "de"))
+        audio = wake.with_tone(Speech(config.data_dir).synthesize("Das ist ein Test von Marlin. Guten Morgen!", "de"))
         print("Playing once on", settings["device"], "- press Ctrl+C or run mitauri wake-stop to stop it")
         reached = alarm_notice(config.data_dir, over=False, text="Test des Weckers")
         print("Phone notification:", "sent" if reached else "not delivered. Is the server running and the phone connected?")
@@ -361,7 +361,7 @@ def manage_voices(voices: Voices, action: str, name: str | None, role: str | Non
     if action == "list":
         rows = [f"{p['name']}  {p['role']}  agreed {p['consent_date'][:10]}  last heard {(p['last_seen'] or 'never')[:16]}"
                 for p in voices.persons()]
-        return "\n".join(rows) or "No voices stored. Say \"Mitauri, lern meine Stimme\" in voice mode to start."
+        return "\n".join(rows) or "No voices stored. Say \"Marlin, lern meine Stimme\" in voice mode to start."
     person = voices.find(name or "")
     if person is None:
         raise SystemExit(f"No stored voice called {name}.")

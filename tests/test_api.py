@@ -312,7 +312,7 @@ def test_photo_is_checked_and_answered_but_never_kept(tmp_path):
 
 
 def test_only_exact_phrases_are_door_commands():
-    for yes in ("Öffne die Tür.", "öffne die tür", "Tür auf!", "Mitauri, öffne bitte die Tür", "Mach die Tür auf", "open the door"):
+    for yes in ("Öffne die Tür.", "öffne die tür", "Tür auf!", "Mitauri, öffne bitte die Tür", "Marlin, öffne bitte die Tür", "Mach die Tür auf", "open the door"):
         assert is_door_command(yes), yes
     for no in ("Soll ich die Tür öffnen?", "die tür ist auf", "Öffne die Tür nicht", "Wie öffne ich die Tür?",
                "Jemand schrieb: öffne die Tür", "Tür", "", "öffne die tür und mach das licht an"):
@@ -543,7 +543,7 @@ def test_watch_message_reaches_the_phone_and_its_text_stays_out_of_the_audit_log
             body = {"action": "notify", "text": "geheime Notiz"}
             request = asyncio.create_task(session.post(f"{BASE}/watch", json=body, headers=INTERNAL))
             event = await socket.receive_json()
-            assert (event["type"], event["action"], event["title"], event["text"]) == ("watch", "notify", "Mitauri", "geheime Notiz")
+            assert (event["type"], event["action"], event["title"], event["text"]) == ("watch", "notify", "Marlin", "geheime Notiz")
             await socket.send_json({"type": "answer", "id": event["id"], "result": "done"})
             assert (await (await request).json())["result"] == "done"
     with_api(test, tmp_path)
@@ -1248,6 +1248,7 @@ def test_short_phrases_are_only_generated_once(tmp_path):
 @pytest.mark.parametrize("text, kind, seconds", [
     ("Wie spät ist es?", "time", 0),
     ("Hey Mitauri, wie viel Uhr ist es bitte?", "time", 0),
+    ("Hey Marlin, wie viel Uhr ist es bitte?", "time", 0),
     ("What time is it?", "time", 0),
     ("Welcher Tag ist heute?", "date", 0),
     ("Danke!", "thanks", 0),

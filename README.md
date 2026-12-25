@@ -1,6 +1,7 @@
 # Mitauri
 
-A personal AI assistant you talk to in Discord direct messages. It runs on your own device and uses the Claude Code
+A personal AI assistant you talk to in Discord direct messages. Mitauri is the system; the assistant you talk to is
+Marlin, short for "Mitauri's Always-Ready Listening Intelligence Node". It runs on your own device and uses the Claude Code
 CLI, so it draws on your Claude subscription rather than a paid API.
 
 Usage counts against the same limits as your normal Claude use. Keep it for yourself: Anthropic does

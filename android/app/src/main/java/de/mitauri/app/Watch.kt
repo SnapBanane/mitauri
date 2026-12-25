@@ -303,7 +303,7 @@ object WatchLink {
         )
         when (data.getString("action")) {
             "status" -> statusOf(context, answer)
-            "notify" -> show(data.optString("title", "Mitauri"), data.getString("text"), ::outcome)
+            "notify" -> show(data.optString("title", "Marlin"), data.getString("text"), ::outcome)
             "brightness" -> send(listOf(WatchProtocol.setBrightness(data.getInt("value")))) { outcome(it != null) }
             "face" -> {
                 val face = data.getInt("value")

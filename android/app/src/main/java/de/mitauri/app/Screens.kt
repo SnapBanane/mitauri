@@ -288,7 +288,7 @@ fun ModulesScreen(onBack: () -> Unit) {
 fun ModulesContent(items: List<ModuleInfo>?, message: String?, onBack: () -> Unit, onChange: (ModuleInfo, Boolean) -> Unit) {
     ScreenScaffold("Modules", onBack) {
         Text(
-            "Switch off what you don't use. Mitauri loses its tools and stops any background work, so there's less it can reach.",
+            "Switch off what you don't use. Marlin loses its tools and stops any background work, so there's less it can reach.",
             color = MitauriColors.Muted, style = MaterialTheme.typography.bodyMedium,
         )
         message?.let {
@@ -326,7 +326,7 @@ fun NotificationAppsScreen(onBack: () -> Unit) {
     val apps = remember { NotificationAccess.seenApps(context) }
     ScreenScaffold("Notifications", onBack) {
         Text(
-            "Mitauri only reads apps you turn on here, only when you ask, and doesn't store them on this phone. " +
+            "Marlin only reads apps you turn on here, only when you ask, and doesn't store them on this phone. " +
                 "What it reads goes to Claude to answer you. Banking, password and code apps are always blocked.",
             color = MitauriColors.Muted, style = MaterialTheme.typography.bodyMedium,
         )
@@ -420,7 +420,7 @@ fun WatchScreen(refresh: Int, onAskPermission: () -> Unit, onBack: () -> Unit) {
                     Divider()
                     ListRow("Send a test message", onClick = {
                         message = "Sending..."
-                        WatchLink.show("Mitauri", "Hallo vom Handy!") { sent -> message = if (sent) "The watch accepted it." else "The watch didn't accept it." }
+                        WatchLink.show("Marlin", "Hallo vom Handy!") { sent -> message = if (sent) "The watch accepted it." else "The watch didn't accept it." }
                     })
                     Divider()
                     ListRow("Forget this watch", titleColor = MitauriColors.Danger, onClick = {
@@ -498,7 +498,7 @@ fun AutoMusicScreen(onBack: () -> Unit) {
         Group {
             ListRow(
                 if (canSee) "Usage access is on" else "Turn on usage access",
-                if (canSee) "Mitauri can tell whether WhatsApp is open. It only checks when your headphones connect." else
+                if (canSee) "Marlin can tell whether WhatsApp is open. It only checks when your headphones connect." else
                     "Needed to tell whether WhatsApp is open. Without it, music only starts while the phone is locked.",
                 R.drawable.ic_lock,
                 onClick = { context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) },
@@ -595,7 +595,7 @@ fun MemoryScreen(onBack: () -> Unit) {
     }
     ScreenScaffold("Memories and privacy", onBack) {
         Text(
-            "What Mitauri remembers about you. Tap something to forget it. It can still recall it in the current conversation until you start a new chat.",
+            "What Marlin remembers about you. Tap something to forget it. It can still recall it in the current conversation until you start a new chat.",
             color = MitauriColors.Muted, style = MaterialTheme.typography.bodyMedium,
         )
         message?.let {
@@ -625,7 +625,7 @@ fun MemoryScreen(onBack: () -> Unit) {
             else -> Group {
                 if (notes.first.isNotBlank()) ListRow("To friends", notes.first)
                 if (notes.first.isNotBlank() && notes.second.isNotBlank()) Divider()
-                if (notes.second.isNotBlank()) ListRow("To Mitauri", notes.second)
+                if (notes.second.isNotBlank()) ListRow("To Marlin", notes.second)
                 Divider()
                 ListRow("Forget how I write", "Deletes this and the lines it was learned from", R.drawable.ic_lock, titleColor = MitauriColors.Danger, onClick = { confirmStyle = true })
             }
@@ -634,7 +634,7 @@ fun MemoryScreen(onBack: () -> Unit) {
         Group {
             ListRow("New chat", "Deletes the history on this phone and the conversation on the server", R.drawable.ic_new_chat, onClick = { confirmNew = true })
             Divider()
-            ListRow("Delete long-term memory", "Past chats kept so Mitauri can search them", R.drawable.ic_lock, titleColor = MitauriColors.Danger, onClick = { confirmClear = true })
+            ListRow("Delete long-term memory", "Past chats kept so Marlin can search them", R.drawable.ic_lock, titleColor = MitauriColors.Danger, onClick = { confirmClear = true })
         }
     }
 }
@@ -737,7 +737,7 @@ private fun Header(status: Status, needsSetup: Boolean, onDoor: () -> Unit, onNe
     ) {
         Image(painterResource(R.drawable.logo_mark), null, Modifier.size(36.dp))
         Column(Modifier.weight(1f)) {
-            Text("Mitauri", style = MaterialTheme.typography.titleMedium)
+            Text("Marlin", style = MaterialTheme.typography.titleMedium)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(6.dp).background(color, CircleShape))
                 Text(label, color = MitauriColors.Muted, style = MaterialTheme.typography.labelMedium)
@@ -802,7 +802,7 @@ private fun Composer(draft: String, onDraft: (String) -> Unit, connected: Boolea
     ) {
         IconAction(R.drawable.ic_image, "Send photo", onClick = onPhoto)
         Box(Modifier.weight(1f).padding(vertical = 12.dp, horizontal = 2.dp)) {
-            if (draft.isEmpty()) Text("Message Mitauri", color = MitauriColors.Muted)
+            if (draft.isEmpty()) Text("Message Marlin", color = MitauriColors.Muted)
             BasicTextField(
                 draft, onDraft, Modifier.fillMaxWidth(),
                 textStyle = TextStyle(color = MitauriColors.Ink, fontSize = MaterialTheme.typography.bodyLarge.fontSize, lineHeight = MaterialTheme.typography.bodyLarge.lineHeight),
@@ -892,11 +892,11 @@ fun SettingsScreen(
     ScreenScaffold("Settings", onBack) {
         SectionLabel("Privacy")
         Group {
-            ListRow("Memories and privacy", "What Mitauri knows about you", R.drawable.ic_lock, onClick = onMemories) { Icon(R.drawable.ic_chevron, null, size = 20) }
+            ListRow("Memories and privacy", "What Marlin knows about you", R.drawable.ic_lock, onClick = onMemories) { Icon(R.drawable.ic_chevron, null, size = 20) }
             Divider()
             ListRow("Door login", if (doorLoginSet) "Saying \"Öffne die Tür\" opens the door" else "Off: the door app and its fingerprint are used", R.drawable.ic_door, onClick = onDoorLogin) { Icon(R.drawable.ic_chevron, null, size = 20) }
             Divider()
-            ListRow("Notifications", "Which apps Mitauri may read", R.drawable.ic_bell, onClick = onNotifications) { Icon(R.drawable.ic_chevron, null, size = 20) }
+            ListRow("Notifications", "Which apps Marlin may read", R.drawable.ic_bell, onClick = onNotifications) { Icon(R.drawable.ic_chevron, null, size = 20) }
         }
         SectionLabel("Features")
         Group {

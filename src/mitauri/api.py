@@ -115,7 +115,7 @@ class _PhoneStream:
 def is_door_command(text: str) -> bool:
     """Only these exact phrases count. Opening is logged under the user's name, so nothing is guessed."""
     words = re.sub(r"[^\wäöüß ]", "", text.lower()).split()
-    words = [w for w in words if w not in ("mitauri", "jarvis", "bitte", "hey", "please")]
+    words = [w for w in words if w not in ("marlin", "mitauri", "jarvis", "bitte", "hey", "please")]
     return " ".join(words) in DOOR_COMMANDS
 
 
@@ -872,7 +872,7 @@ class Api:
                 value = int(data["face"])
                 bounds = WATCH_FACES
             elif action == "notify":
-                title, text = str(data.get("title", "Mitauri")), str(data["text"])
+                title, text = str(data.get("title", "Marlin")), str(data["text"])
                 if len(title) > MAX_WATCH_TITLE_CHARS or len(text) > MAX_WATCH_TEXT_CHARS or not text.strip():
                     return web.json_response({"error": "That doesn't fit on the watch."}, status=400)
                 now = time.monotonic()

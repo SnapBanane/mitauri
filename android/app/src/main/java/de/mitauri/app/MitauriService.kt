@@ -39,7 +39,7 @@ class MitauriService : Service() {
         )
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Mitauri is ready")
+            .setContentTitle("Marlin is ready")
             .setContentIntent(open)
             .setOngoing(true)
             .build()

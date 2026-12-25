@@ -393,7 +393,7 @@ def main() -> None:
     set_up.add_argument("code")
     commands.add_parser("devices", help="list microphones and speakers, for settings.json")
     say = commands.add_parser("say", help="speak a sentence, to check the speaker")
-    say.add_argument("text", nargs="?", default="Hallo, hier ist Jarvis. Ich höre dich.")
+    say.add_argument("text", nargs="?", default="Hallo, hier ist Marlin. Ich höre dich.")
     args = parser.parse_args()
     directory = folder()
     directory.mkdir(parents=True, exist_ok=True)

@@ -416,7 +416,7 @@ object Mitauri {
                             "live_clear" -> Island.clearLive()
                             else -> {
                                 Calls.notify(app, "Reminder", data.getString("text"))
-                                WatchLink.show("Mitauri", data.getString("text"))
+                                WatchLink.show("Marlin", data.getString("text"))
                             }
                         }
                     }
