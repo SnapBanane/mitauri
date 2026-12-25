@@ -212,7 +212,7 @@ class MitauriBot(discord.Client):
             # Said once, but tried again if Discord is down too.
             self._tell_again[reminder_id] = time_module.monotonic() + DISCORD_RETRY_SECONDS
             # Discord isn't private, so this says that something is waiting, not what.
-            await self._send_to_owner("⏰ Ich habe etwas für dich, aber dein Handy ist nicht erreichbar. Öffne die Mitauri-App.")
+            await self._send_to_owner("⏰ I have something for you, but your phone can't be reached. Open the Mitauri app.")
             self._tell_again[reminder_id] = float("inf")
             record(self._data_dir, "delivery_waiting", kind=kind)
 
@@ -299,7 +299,7 @@ class MitauriBot(discord.Client):
             # An older timetable is still better than no alarm, and failing silently isn't an option.
             log.warning("Couldn't update the timetable: %s", error)
             if not self._warned_timetable and self._phone:
-                self._warned_timetable = await self._phone.deliver("notify", "Stundenplan konnte nicht geladen werden. Stell dir sicherheitshalber einen Wecker.")
+                self._warned_timetable = await self._phone.deliver("notify", "The timetable couldn't be loaded. Set an alarm yourself to be safe.")
         else:
             self._warned_timetable = False
 
@@ -316,7 +316,7 @@ class MitauriBot(discord.Client):
         if plan is None:  # keeps the plain setting, and tries again at the next check
             log.warning("Couldn't work out a wake-up time from the rules")
         elif changed:
-            await self._notify(f"Wecker am {day.strftime('%d.%m.')}: {plan['wake']} Uhr. {plan['why']}")
+            await self._notify(f"Alarm on {day:%A}: {plan['wake']}. {plan['why']}")
 
     async def _sound_school_wake(self, plan: dict, settings: dict) -> None:
         text = wake.alarm_text(plan["lesson"])
@@ -338,7 +338,7 @@ class MitauriBot(discord.Client):
 
     async def _play_alarm(self, text: str, settings: dict) -> bool | None:
         try:
-            audio = wake.with_tone(await asyncio.to_thread(self._speech.synthesize, text, "de"))
+            audio = wake.with_tone(await asyncio.to_thread(self._speech.synthesize, text, "en"))
             return await asyncio.to_thread(
                 wake.play, settings["device"], audio, wake.wav_seconds(audio), settings["volume"], self._data_dir,
             )
@@ -351,8 +351,8 @@ class MitauriBot(discord.Client):
             return
         for name in self.presence.newly_left_behind():
             label = self.watched_labels.get(name, name)
-            text = (f"{label} zurückgelassen? Seit 3 Minuten nicht mehr in Reichweite vom Handy. "
-                    "Oder sie hat keinen Strom mehr.")
+            text = (f"{label} left behind? Out of the phone's range for 3 minutes. "
+                    "Or its battery is empty.")
             record(self._data_dir, "left_behind_alert")  # no name or place, as nothing about location is kept
             if not (self._phone and await self._phone.deliver("notify", text)):
                 try:
@@ -363,15 +363,15 @@ class MitauriBot(discord.Client):
 
     async def _report_research(self) -> None:
         for job in research.unreported(self._data_dir):
-            text = (f"Deine Recherche ist fertig: {job['question'][:80]}. Frag mich danach."
-                    if job["status"] == "ready" else f"Die Recherche hat nicht geklappt: {job['question'][:80]}")
+            text = (f"Your research is ready: {job['question'][:80]}. Ask me about it."
+                    if job["status"] == "ready" else f"The research failed: {job['question'][:80]}")
             if self._phone and await self._phone.deliver("notify", text):
                 research.mark_told(job["id"], self._data_dir)
 
     async def _report_proposals(self) -> None:
         for proposal in proposals.unreported(self._data_dir):
-            text = (f"Vorschlag {proposal['id']} ist fertig. Prüfe ihn am Computer: mitauri proposal show {proposal['id']}"
-                    if proposal["status"] == "ready" else f"Vorschlag {proposal['id']} hat nicht geklappt.")
+            text = (f"Proposal {proposal['id']} is ready. Review it on the computer: mitauri proposal show {proposal['id']}"
+                    if proposal["status"] == "ready" else f"Proposal {proposal['id']} failed.")
             if self._phone and await self._phone.deliver("notify", text):
                 proposals.mark_told(proposal["id"], self._data_dir)
 
@@ -396,16 +396,16 @@ class MitauriBot(discord.Client):
             log.warning("Couldn't check a connection again: %s", type(error).__name__)
             plan = None
         leave = plan["leave"] if plan else datetime.fromisoformat(alert["leave"])
-        trip = plan["trip"] if plan else f"{alert['trip']} (Fahrplan nicht geprüft)"
+        trip = plan["trip"] if plan else f"{alert['trip']} (timetable not checked)"
         tip = await asyncio.to_thread(self._rain_tip, alert["origin"])
-        message = f"Zeit loszugehen: {trip}" + (f" {tip}" if tip else "")
+        message = f"Time to leave: {trip}" + (f" {tip}" if tip else "")
         if leave <= datetime.now(timezone.utc):
             if not (self._phone and await self._phone.deliver("notify", message)):
                 self._reminders.add(message, leave)  # waits as a plain one, so the timetable isn't asked every few seconds
             return True
         self._reminders.add(message, leave)
         if self._phone and modules.is_enabled(self._data_dir, "island"):
-            await self._phone.show_live("Losgehen", leave.timestamp(), trip)
+            await self._phone.show_live("Leave", leave.timestamp(), trip)
         record(self._data_dir, "trip_rechecked", changed=bool(plan) and trip != alert["trip"])
         return True
 

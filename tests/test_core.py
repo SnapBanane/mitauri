@@ -620,22 +620,22 @@ def test_best_trip_is_the_latest_that_arrives_in_time():
     early, good, late = trip("08:00", "08:30"), trip("08:30", "08:55"), trip("08:50", "09:10")
     assert best_trip([early, good, late], arrive_by) is good
     assert best_trip([late], arrive_by) is None
-    assert "S 1 ab A um 09:30" == describe_trip(good)
+    assert "S 1 from A at 09:30" == describe_trip(good)
 
 
 def test_trip_alert_rechecks_and_schedules_the_real_time(tmp_path, monkeypatch):
     bot, _ = bot_with_phone(tmp_path, FakePhone(True))
     monkeypatch.setattr(bot, "_rain_tip", lambda _: "")  # it would ask the real timetable service where the stop is
     leave = datetime.now(timezone.utc) + timedelta(minutes=10)
-    monkeypatch.setattr(transit, "leave_plan", lambda *a: {"leave": leave, "trip": "S 1 ab A um 12:00"})
+    monkeypatch.setattr(transit, "leave_plan", lambda *a: {"leave": leave, "trip": "S 1 from A at 12:00"})
     alert = {"origin": "A", "destination": "B", "arrive_by": leave.isoformat(), "walk": 5,
              "leave": leave.isoformat(), "trip": "old"}
     bot._reminders.add(json.dumps(alert), datetime.now(timezone.utc) - timedelta(seconds=1), TRIP)
     asyncio.run(bot._tick())
     pending = bot._reminders.pending()
-    assert len(pending) == 1 and "S 1 ab A um 12:00" in pending[0][1] and pending[0][3] == "message"
+    assert len(pending) == 1 and "S 1 from A at 12:00" in pending[0][1] and pending[0][3] == "message"
     assert bot._phone.sent == []
-    assert bot._phone.live == [("Losgehen", "S 1 ab A um 12:00")]
+    assert bot._phone.live == [("Leave", "S 1 from A at 12:00")]
 
 
 def test_trip_alert_survives_a_timetable_outage(tmp_path, monkeypatch):
@@ -648,7 +648,7 @@ def test_trip_alert_survives_a_timetable_outage(tmp_path, monkeypatch):
     alert = {"origin": "A", "destination": "B", "arrive_by": past.isoformat(), "walk": 5, "leave": past.isoformat(), "trip": "S 1"}
     bot._reminders.add(json.dumps(alert), past, TRIP)
     asyncio.run(bot._tick())
-    assert "nicht geprüft" in bot._phone.sent[0][1] and discord_messages == []
+    assert "not checked" in bot._phone.sent[0][1] and discord_messages == []
 
 
 def test_weather_only_gets_a_rough_position_and_parses_hours():
@@ -747,7 +747,7 @@ def test_secret_check_blocks_secrets_and_never_names_them():
 def test_rain_tip_only_when_rain_is_likely_soon():
     hour = lambda chance: {"rain_chance_percent": chance}
     assert weather.rain_tip([hour(10), hour(20), hour(90)]) is None
-    assert "Schirm" in weather.rain_tip([hour(10), hour(60)])
+    assert "umbrella" in weather.rain_tip([hour(10), hour(60)])
     assert weather.rain_tip([hour(None), hour(None)]) is None
 
 
@@ -1044,7 +1044,7 @@ def test_left_behind_goes_to_discord_if_the_phone_cannot_take_it(tmp_path):
         sent.append(text)
     bot._send_to_owner = to_owner
     asyncio.run(bot._check_left_behind())
-    assert len(sent) == 1 and sent[0].startswith("Tasche zurückgelassen?")
+    assert len(sent) == 1 and sent[0].startswith("Tasche left behind?")
 
 
 def test_sensor_beacon_says_when_the_phone_is_not_connected_or_cannot_tell():
@@ -1188,7 +1188,7 @@ def test_bot_fires_once_and_rings_the_phone_if_the_speaker_fails(tmp_path, monke
 
     asyncio.run(go())
     assert [kind for kind, _ in phone.sent] == ["alarm", "ring", "alarm_over"]
-    assert "9 Uhr 50" in phone.sent[1][1]
+    assert "09:50" in phone.sent[1][1]
 
 
 def test_failed_login_is_never_retried_until_the_login_changes(tmp_path, monkeypatch):
@@ -1490,7 +1490,7 @@ def test_a_replaced_countdown_does_not_announce_its_end(tmp_path, monkeypatch):
 
     island.start_countdown("Pizza", 10)
     island.start_countdown("Tee", 3)
-    assert [item[1] for item in reminders.pending()] == ["Tee: Zeit ist um."]
+    assert [item[1] for item in reminders.pending()] == ["Tee: time is up."]
     island.clear_countdown()
     assert reminders.pending() == []
 
@@ -1557,7 +1557,7 @@ def test_a_timer_never_cancels_someone_elses_reminder_that_reused_its_id(tmp_pat
     later = datetime.now(timezone.utc) + timedelta(days=1)
     assert reminders.add("Zahnarzt", later) == first  # the same id comes back
     tools.start_countdown("Tee", 3)
-    assert sorted(item[1] for item in reminders.pending()) == ["Tee: Zeit ist um.", "Zahnarzt"]
+    assert sorted(item[1] for item in reminders.pending()) == ["Tee: time is up.", "Zahnarzt"]
 
 
 def test_leaving_reminders_ask_the_phone_to_watch_for_leaving(monkeypatch):

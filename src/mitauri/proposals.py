@@ -28,7 +28,7 @@ PROMPT = """You're improving Mitauri, a private personal assistant. Make this ch
 
 Rules: only edit files here. Keep every security protection in the README's Security section. Don't add
 network calls to new hosts, new dependencies, or ways to run commands. Add tests when you change behaviour.
-You can't run anything. End with a short summary, in German, of what you changed and what still needs testing."""
+You can't run anything. End with a short summary, in English, of what you changed and what still needs testing."""
 REFINE_PROMPT = """You're improving Mitauri, a private personal assistant. In the current folder you already started this change:
 
 {request}
@@ -43,7 +43,7 @@ The output of the last test run, if there was one. Fix every failure your change
 {tests}
 
 Rules: only edit files here. Keep every security protection in the README's Security section. Don't add network calls
-to new hosts, new dependencies, or ways to run commands. You can't run anything. End with a short summary, in German, of
+to new hosts, new dependencies, or ways to run commands. You can't run anything. End with a short summary, in English, of
 what you changed this round and what still needs testing."""
 MAX_ROUNDS = 3
 MAX_FEEDBACK_CHARS = 2_000

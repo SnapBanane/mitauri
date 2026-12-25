@@ -131,7 +131,7 @@ def test_the_review_learns_refines_and_suggests_but_keeps_its_limits(tmp_path):
     assert store.get("evil") is None and store.get("bus-home")["origin"] == skills.REFLECTION
     assert '"plan_trip": 1' in seen[0] and "Wann fährt der Bus 4?" in seen[0] and "next_departures" in seen[0]
     text = reflection.summary(report)
-    assert "bus-home" in text and "Verspätungen melden" in text and "bau das" in text
+    assert "bus-home" in text and "Verspätungen melden" in text and "build that" in text
     assert reflection.last_report(tmp_path)["ideas"][0]["title"] == "Verspätungen melden"
 
 
@@ -195,7 +195,7 @@ def test_the_bot_runs_the_review_in_the_background_and_tells_only_the_phone(tmp_
         await bot._reflection_task
 
     asyncio.run(go())
-    assert sent == [("notify", "Heute Nacht dazugelernt. Neu gelernt: bus-home.")]
+    assert sent == [("notify", "Learned overnight. New: bus-home.")]
     assert (tmp_path / reflection.LAST_DATE_FILE).read_text() == "2026-11-09"
 
 

@@ -90,7 +90,7 @@ def next_wake(firsts: dict[date, int], now: datetime, minutes_before: int, fired
 
 
 def alarm_text(lesson: datetime) -> str:
-    return f"Guten Morgen! Zeit aufzustehen. Deine erste Stunde beginnt heute um {lesson.hour} Uhr {lesson.minute:02d}."
+    return f"Good morning. Time to get up. Your first lesson starts at {lesson:%H:%M} today."
 
 
 def _own_address(target: str) -> str:

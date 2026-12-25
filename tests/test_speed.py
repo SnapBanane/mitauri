@@ -371,7 +371,7 @@ def test_any_failure_while_answering_still_gets_an_answer(tmp_path):
             await api.stop()
 
     events = asyncio.run(run())
-    assert any("sentence" in e for e in events) and events[-1]["reply"] == "Da ist etwas schiefgelaufen."
+    assert any("sentence" in e for e in events) and events[-1]["reply"] == "Something went wrong."
 
 
 def test_the_server_stops_at_once_with_a_phone_connected(tmp_path):

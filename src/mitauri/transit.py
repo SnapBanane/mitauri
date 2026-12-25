@@ -142,7 +142,7 @@ def parse_trips(data: dict, limit: int | None = 3, now: datetime | None = None) 
         for leg in journey.get("legs", []):
             origin, destination = leg.get("origin", {}), leg.get("destination", {})
             legs.append({
-                "line": leg.get("transportation", {}).get("number") or "zu Fuß",
+                "line": leg.get("transportation", {}).get("number") or "on foot",
                 "from": origin.get("name"),
                 "leaves": origin.get("departureTimeEstimated") or origin.get("departureTimePlanned"),
                 "to": destination.get("name"),
@@ -191,10 +191,10 @@ def best_trip(options: list[dict], arrive_by: datetime) -> dict | None:
 
 
 def describe_trip(trip: dict) -> str:
-    rides = [leg for leg in trip["legs"] if leg["line"] != "zu Fuß" and leg["leaves"]] or trip["legs"]
+    rides = [leg for leg in trip["legs"] if leg["line"] != "on foot" and leg["leaves"]] or trip["legs"]
     first = rides[0]
     leaves = datetime.fromisoformat(first["leaves"]).astimezone(LOCAL_TIME).strftime("%H:%M")
-    return f"{first['line']} ab {first['from']} um {leaves}"
+    return f"{first['line']} from {first['from']} at {leaves}"
 
 
 def leave_plan(origin: str, destination: str, arrive_by: datetime, walk_minutes: int) -> dict | None:
