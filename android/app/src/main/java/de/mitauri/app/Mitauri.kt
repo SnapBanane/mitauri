@@ -94,6 +94,7 @@ object Mitauri {
         paired = preferences.getBoolean("paired", false)
         history = EncryptedFile(app, "chat.enc")
         loadHistory()
+        Door.forgetOldLogin(app)
     }
 
     /** Registers this phone's key using a one-time code. Call off the main thread. */
@@ -427,7 +428,7 @@ object Mitauri {
             when (data.optString("type")) {
                 "reply" -> safely { onReply(data.getString("text")) }
                 "update_available" -> safely { Updater.checkNow(app) }
-                "door_command" -> safely { DoorOpener.command(app) }
+                "door_command" -> safely { Door.command(app) }
                 "send_reply" -> safely {
                     NotificationAccess.sendDirectly(app, data.getString("notification"), data.getString("text")) { result ->
                         webSocket.send(JSONObject().put("result", result).put("type", "answer").put("id", data.getString("id")).toString())

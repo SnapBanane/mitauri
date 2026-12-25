@@ -11,13 +11,12 @@ android {
     namespace = "de.mitauri.app"
     compileSdk = 35
 
-    // The door's page and app stay out of the repo: set door.url and door.package in local.properties.
+    // The door app stays out of the repo: set door.package in local.properties.
     val local = Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
     val doorPackage = local.getProperty("door.package", "")
 
     defaultConfig {
         applicationId = "de.mitauri.app"
-        buildConfigField("String", "DOOR_URL", "\"${local.getProperty("door.url", "")}\"")
         buildConfigField("String", "DOOR_PACKAGE", "\"$doorPackage\"")
         manifestPlaceholders["doorPackage"] = doorPackage.ifEmpty { "invalid.door.app" }
         minSdk = 30

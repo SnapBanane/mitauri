@@ -278,7 +278,7 @@ object VoiceMode {
                         else if (current == session && conversation == null) fail("I didn't catch that")
                     }
                 }
-                event.has("door") -> main.post { DoorOpener.command(app) }
+                event.has("door") -> main.post { Door.command(app) }
                 event.has("sentence") -> {
                     if (!firstVoice) {
                         firstVoice = true

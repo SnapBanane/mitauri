@@ -7,27 +7,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SafetyTest {
-    /** The page can say it's loaded again before the first touch was answered. */
-    @Test
-    fun theDoorButtonIsNeverPressedTwice() {
-        val steps = DoorSteps(2)
-        assertEquals(DoorSteps.Next.TOUCH, steps.next())
-        assertEquals(DoorSteps.Next.WAIT, steps.next())
-        steps.answered("open")
-        assertEquals(DoorSteps.Next.WAIT, steps.next())
-    }
-
-    @Test
-    fun theDoorLoginIsTriedTwiceAtMost() {
-        val steps = DoorSteps(2)
-        repeat(2) {
-            assertEquals(DoorSteps.Next.TOUCH, steps.next())
-            assertEquals(DoorSteps.Next.WAIT, steps.next()) // The same page again doesn't use up a try.
-            steps.answered("login")
-        }
-        assertEquals(DoorSteps.Next.GIVE_UP, steps.next())
-    }
-
     @Test
     fun aFailedSaveKeepsTheOldContent() {
         val folder = File.createTempFile("mitauri", "").apply { delete(); mkdirs() }

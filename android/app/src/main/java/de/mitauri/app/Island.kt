@@ -673,7 +673,7 @@ object Island {
                 if (event.action == MotionEvent.ACTION_OUTSIDE) {
                     if (mode.isBackground || mode == IslandMode.ALERT) {
                         changeExpanded(false) // A tap elsewhere never stops a countdown or the music.
-                    } else if (!DoorOpener.cancel() && !ReplySender.cancel() && mode != IslandMode.LISTENING) {
+                    } else if (!ReplySender.cancel() && mode != IslandMode.LISTENING) {
                         VoiceMode.stop()
                     } else if (mode == IslandMode.MESSAGE) {
                         hide()
@@ -823,7 +823,7 @@ object Island {
             changeExpanded(!expanded)
             return
         }
-        if (DoorOpener.cancel() || ReplySender.cancel()) {
+        if (ReplySender.cancel()) {
             hide()
             return
         }

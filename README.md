@@ -57,15 +57,9 @@ can't be reached. A call that's over 15 minutes late becomes a normal reminder i
 
 ## Door
 
-Add your door login under Settings > Door login. Then saying or typing exactly "Öffne die Tür" or "Tür auf"
-presses the door button after 3 seconds, with no fingerprint. Tap the island to cancel. Openings are logged
-under your name by the building's system, so:
-
-- These exact phrases go straight to the phone, without Claude, so nothing Claude reads can trigger it.
-- It works only on an unlocked phone, never presses twice, and ignores repeats for 30 seconds.
-- The login stays encrypted on the phone and never reaches the server or Claude.
-
-Without a login, or for other wording, Mitauri opens the door app, and its fingerprint check decides.
+Saying or typing "Öffne die Tür" or "Tür auf" opens the door app, and its fingerprint check decides. These exact
+phrases go straight to the phone, without Claude. It works only on an unlocked phone, and Mitauri never presses the
+door button itself.
 
 ## Notifications
 

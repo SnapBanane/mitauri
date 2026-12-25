@@ -125,7 +125,6 @@ class MainActivity : FragmentActivity() {
                     var showSettings by remember { mutableStateOf(false) }
                     var showMemories by remember { mutableStateOf(false) }
                     var showNotifications by remember { mutableStateOf(false) }
-                    var showDoorLogin by remember { mutableStateOf(false) }
                     var showModules by remember { mutableStateOf(false) }
                     var showAutoMusic by remember { mutableStateOf(false) }
                     var showWatch by remember { mutableStateOf(false) }
@@ -133,7 +132,6 @@ class MainActivity : FragmentActivity() {
                         when {
                             showMemories -> showMemories = false
                             showNotifications -> showNotifications = false
-                            showDoorLogin -> showDoorLogin = false
                             showModules -> showModules = false
                             showAutoMusic -> showAutoMusic = false
                             showWatch -> showWatch = false
@@ -144,7 +142,6 @@ class MainActivity : FragmentActivity() {
                         !Mitauri.isPaired -> PairScreen { MitauriService.start(this) }
                         showMemories -> MemoryScreen { showMemories = false }
                         showNotifications -> NotificationAppsScreen { showNotifications = false }
-                        showDoorLogin -> DoorLoginScreen { showDoorLogin = false }
                         showModules -> ModulesScreen { showModules = false }
                         showAutoMusic -> AutoMusicScreen { showAutoMusic = false }
                         showWatch -> WatchScreen(refresh, { askPermissions.launch(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)) }) { showWatch = false }
@@ -156,8 +153,6 @@ class MainActivity : FragmentActivity() {
                             { confirmIdentity("Modules") { showModules = true } },
                             { showAutoMusic = true },
                             { confirmIdentity("Watch") { showWatch = true } },
-                            { confirmIdentity("Door login") { showDoorLogin = true } },
-                            DoorLogin.isSet(this),
                             { confirmIdentity("Disconnect from this server") { Mitauri.unpair() } },
                         ) { showSettings = false }
                         else -> ChatScreen(
