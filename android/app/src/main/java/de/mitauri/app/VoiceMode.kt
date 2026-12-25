@@ -7,6 +7,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.ToneGenerator
@@ -58,7 +59,44 @@ object VoiceMode {
     /** From listening until the answer was spoken. */
     @Volatile
     var isBusy = false
-        private set
+        private set(value) {
+            field = value
+            keepAwake(value)
+        }
+
+    private var silence: AudioTrack? = null
+
+    /**
+     * Plays silence. Bluetooth headphones sleep between sounds and need a moment to wake, longer still when they're
+     * also connected to a computer, and the start of the answer got lost in it.
+     */
+    private fun keepAwake(on: Boolean) {
+        if (on == (silence != null)) return
+        silence?.release()
+        silence = null
+        if (!on) return
+        val track = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(speechAttributes)
+                .setAudioFormat(
+                    AudioFormat.Builder().setSampleRate(SAMPLE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build(),
+                )
+                .setBufferSizeInBytes(SAMPLE_RATE * 2) // a second
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        } catch (_: RuntimeException) {
+            return // Without it the answer still plays.
+        }
+        silence = track
+        try {
+            track.write(ShortArray(SAMPLE_RATE), 0, SAMPLE_RATE)
+            track.setLoopPoints(0, SAMPLE_RATE, -1)
+            track.play()
+        } catch (_: IllegalStateException) {
+            keepAwake(false)
+        }
+    }
 
     /** Must be called from a visible screen, because Android only lends the microphone to those. */
     fun listen(context: Context, onFinished: () -> Unit = {}) {
@@ -103,7 +141,7 @@ object VoiceMode {
         isBusy = true
         Island.show(app, IslandMode.THINKING, "Thinking")
         val playback = Playback(app, session, then)
-        text.split(SENTENCE_END).filter { it.isNotBlank() }.forEach { playback.add(it, "de") }
+        text.split(SENTENCE_END).filter { it.isNotBlank() }.forEach { playback.add(it, "en") }
         playback.finishAdding()
     }
 

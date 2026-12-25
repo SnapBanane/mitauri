@@ -21,8 +21,8 @@ android {
         manifestPlaceholders["doorPackage"] = doorPackage.ifEmpty { "invalid.door.app" }
         minSdk = 30
         targetSdk = 35
-        versionCode = 50
-        versionName = "0.53"
+        versionCode = 51
+        versionName = "0.54"
     }
 
     // The key stays outside the repo. See scripts/make-signing-key.sh.

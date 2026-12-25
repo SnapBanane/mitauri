@@ -168,7 +168,7 @@ object Calls {
         notify(context, "Missed call", text.ifBlank { "Marlin tried to reach you." })
     }
 
-    /** A reminder that's due: it stays in the island and the notifications until it's done or put off. */
+    /** A reminder that's due: it stays in the island until it's done or put off. */
     fun remind(context: Context, text: String) {
         val application = context.applicationContext
         val id = newId()
@@ -179,9 +179,8 @@ object Calls {
         )
         val later = ActivityAction("In 10 minutes", button(ReminderReceiver.LATER))
         val done = ActivityAction("Done", button(ReminderReceiver.DONE))
+        // Not ongoing: MIUI throws those away unseen and unheard. Cleared from the notifications, it stays in the island.
         val notification = builder(application, DUE_CHANNEL, "Reminder", text)
-            .setOngoing(true) // so "Clear all" leaves it
-            .setDeleteIntent(done.intent) // Android 14 still lets it be swiped away
         listOf(later, done).forEach { notification.addAction(Notification.Action.Builder(null, it.title, it.intent).build()) }
         application.getSystemService(NotificationManager::class.java).notify(id, notification.build())
         Island.setActivity(application, OngoingActivity(ActivityKind.REMINDER, reminderKey(id), text, "", actions = listOf(later, done)))
@@ -344,7 +343,7 @@ class CallActivity : ComponentActivity() {
         startedAt = SystemClock.elapsedRealtime()
         Island.embedded = true
         VoiceMode.afterExchange = { keepGoing -> if (keepGoing) listen() else hangUp() }
-        VoiceMode.speakThen(this, reason.ifBlank { "Hallo, ich bin dran." }) { listen() }
+        VoiceMode.speakThen(this, reason.ifBlank { "Hello, Marlin here." }) { listen() }
     }
 
     private fun listen() {
