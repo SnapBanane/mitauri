@@ -32,8 +32,9 @@ set -euo pipefail
 tag="$1"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)" PATH="$HOME/.local/bin:$PATH"
 cd "$HOME/releases/$tag"
-uv sync --quiet --group dev
-uv run --quiet pytest -q
+# This script itself comes in over stdin, so nothing here may read it: the rest would be skipped without an error.
+uv sync --quiet --group dev </dev/null
+uv run --quiet pytest -q </dev/null
 
 previous="$(readlink "$HOME/current" || true)"
 ln -sfn "$HOME/releases/$tag" "$HOME/current"
@@ -47,9 +48,9 @@ if [ ! -f "$HOME/.local/share/mitauri/secrets.env" ]; then
     exit 0
 fi
 
-systemctl --user restart mitauri
+systemctl --user restart mitauri || true  # if it's refused, the check below fails and goes back
 for _ in $(seq 1 30); do
-    if ss -tln | grep -q ':8766 '; then
+    if ss -tln | grep ':8766 ' >/dev/null; then
         echo "$tag is running."
         cd "$HOME/releases"
         ls -1t | tail -n +4 | { grep -vxF "$(basename "${previous:-none}")" || true; } | xargs -r rm -rf
@@ -61,6 +62,8 @@ done
 echo "$tag didn't come up." >&2
 if [ -n "$previous" ]; then
     ln -sfn "$previous" "$HOME/current"
+    cp "$previous/deploy/mitauri-server.service" "$HOME/.config/systemd/user/mitauri.service" || true
+    systemctl --user daemon-reload
     systemctl --user restart mitauri
     echo "Went back to $(basename "$previous")." >&2
 fi

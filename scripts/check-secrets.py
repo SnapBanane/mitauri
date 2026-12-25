@@ -10,9 +10,9 @@ from pathlib import Path
 
 DATA = Path.home() / ".local/share/mitauri"
 PATTERNS = re.compile(
-    r"gh[opsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-ant-\w{10,}|AIza[\w-]{30,}|GOCSPX-[\w-]{10,}|ya29\.[\w-]{20,}"
+    r"gh[opsu]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-ant-[\w-]{10,}|gsk_\w{20,}|AIza[\w-]{30,}|GOCSPX-[\w-]{10,}|ya29\.[\w-]{20,}"
     r"|xox[bp]-[\w-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|[MN][A-Za-z\d]{23}\.[\w-]{6}\.[\w-]{27,}"  # a Discord bot token
+    r"|[MN][A-Za-z\d]{23,25}\.[\w-]{6}\.[\w-]{27,}"  # a Discord bot token
 )
 BLOCKED_NAME = re.compile(
     r"(^|/)(\.env|secrets\.env|credentials\.json|token\.json|internal_token|devices\.json|signing\.properties"
@@ -26,8 +26,9 @@ def real_secrets() -> set[str]:
     if env.exists():
         for line in env.read_text().splitlines():
             name, _, value = line.partition("=")
-            if name.endswith("TOKEN") and len(value.strip()) > 8:
-                found.add(value.strip())
+            value = value.strip().strip("'\"")
+            if name.strip().endswith(("TOKEN", "KEY", "PASSWORD", "SECRET")) and len(value) >= 8:
+                found.add(value)
     for name in ("credentials.json", "token.json"):
         path = DATA / name
         if path.exists():

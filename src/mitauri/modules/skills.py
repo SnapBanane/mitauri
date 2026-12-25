@@ -44,7 +44,9 @@ def undo_skill(name: str) -> str:
     """Go back to the previous version of a skill, when the user says the last change was wrong."""
     version = _skills().undo(name)
     if version is None:
-        return "There's no earlier version to go back to."
+        if _skills().get(name) is None:
+            return "You don't have a skill with that name."
+        return "There's no earlier version to go back to. If the user meant learning it at all, use forget_skill."
     record(data_dir(), "skill_undone", version=version)
     return f"Back to version {version} of {name}."
 

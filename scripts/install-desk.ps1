@@ -9,10 +9,13 @@ $python = Join-Path $venv "Scripts\python.exe"
 
 New-Item -ItemType Directory -Force $home_dir | Out-Null
 if (-not (Test-Path $python)) { uv venv --python 3.13 $venv }
+if ($LASTEXITCODE) { throw "uv couldn't make the environment" }  # PowerShell doesn't stop at a failed program by itself
 # Only what the desk needs, not the server's Discord, Whisper and the rest.
 uv pip install --python $python --reinstall-package mitauri --no-deps $repo
+if ($LASTEXITCODE) { throw "uv couldn't install mitauri" }
 uv pip install --python $python numpy "onnxruntime>=1.20" "sounddevice>=0.5" "openwakeword==0.6.0" "sherpa-onnx>=2.0.3,<3" `
     cryptography python-dotenv "misaki[de] @ git+https://github.com/semidark/misaki@6d252a2e02f3b030f22f56686f1a73786c16ffc8"
+if ($LASTEXITCODE) { throw "uv couldn't install what mitauri needs" }
 
 $task = "Mitauri Desk"
 $action = New-ScheduledTaskAction -Execute (Join-Path $venv "Scripts\pythonw.exe") -Argument "-m mitauri.desk run"

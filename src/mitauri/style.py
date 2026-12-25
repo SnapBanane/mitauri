@@ -6,11 +6,13 @@ import os
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from .audit import record
 from .chat_memory import SENSITIVE
+from .config import write_whole
 
 FRIENDS = "friends"
 MITAURI = "mitauri"
@@ -104,6 +106,8 @@ class StyleLearner:
         path = data_dir / "style-lines.db"
         path.touch(mode=0o600, exist_ok=True)
         self._db = sqlite3.connect(path, check_same_thread=False)
+        self._lock = threading.Lock()  # learn runs in a thread of its own
+        self._times_cleared = 0
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS lines (id INTEGER PRIMARY KEY, source TEXT NOT NULL, text TEXT NOT NULL, "
             "learned INTEGER NOT NULL DEFAULT 0, UNIQUE (source, text))"
@@ -137,14 +141,16 @@ class StyleLearner:
         )
 
     def learn(self) -> bool:
-        """Sums up each source that has enough lines. A failure keeps the previous notes."""
+        """Sums up each source that has enough lines and new ones. A failure keeps the previous notes."""
+        times_cleared = self._times_cleared
         saved = _load_notes(self._data_dir)
         changed = False
         for source in SOURCES:
             rows = self._db.execute(
-                "SELECT text FROM lines WHERE source = ? ORDER BY id DESC LIMIT ?", (source, MAX_LINES_READ)
+                "SELECT text, id FROM lines WHERE source = ? ORDER BY id DESC LIMIT ?", (source, MAX_LINES_READ)
             ).fetchall()
-            if len(rows) < MIN_LINES:
+            unread = self._db.execute("SELECT 1 FROM lines WHERE source = ? AND learned = 0", (source,)).fetchone()
+            if len(rows) < MIN_LINES or not unread:
                 continue
             answer = _ask_claude(PROMPT.format(lines="\n".join(row[0] for row in rows)), self._data_dir)
             learned = bool(answer and answer.strip()) and not DECLINED.search(answer)
@@ -152,15 +158,19 @@ class StyleLearner:
             if learned:
                 saved[source] = answer.strip()[:MAX_NOTES_CHARS]
                 changed = True
-                with self._db:
-                    self._db.execute("UPDATE lines SET learned = 1 WHERE source = ?", (source,))
+                with self._lock, self._db:  # lines that came in meanwhile weren't read yet
+                    self._db.execute("UPDATE lines SET learned = 1 WHERE source = ? AND id <= ?", (source, rows[0][1]))
         saved["learned_at"] = time.time()
-        path = self._data_dir / "style.json"
-        path.touch(mode=0o600, exist_ok=True)
-        path.write_text(json.dumps(saved))
+        with self._lock:
+            if self._times_cleared != times_cleared:
+                return False  # deleted meanwhile, so it must not come back
+            write_whole(self._data_dir / "style.json", json.dumps(saved))
         return changed
 
     def clear(self) -> None:
-        with self._db:
-            self._db.execute("DELETE FROM lines")
-        (self._data_dir / "style.json").unlink(missing_ok=True)
+        with self._lock:
+            self._times_cleared += 1
+            with self._db:
+                self._db.execute("DELETE FROM lines")
+            self._db.execute("VACUUM")  # so deleted text doesn't linger in the file
+            (self._data_dir / "style.json").unlink(missing_ok=True)

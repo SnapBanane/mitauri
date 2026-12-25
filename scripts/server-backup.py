@@ -4,6 +4,7 @@
 Encrypting to a public key means the server can't read its own backups, and they're never plain outside it.
 """
 
+import io
 import os
 import sqlite3
 import subprocess
@@ -15,7 +16,7 @@ from pathlib import Path
 DATA = Path(os.environ.get("MITAURI_DATA_DIR", "~/.local/share/mitauri")).expanduser()
 PUBLIC_KEY = Path("~/backup-public.asc").expanduser()
 SKIP = {"models", "voices", "updates", "traces"}  # downloaded or published again, or only timings
-LIVE_SUFFIXES = {".db-wal", ".db-shm"}
+LIVE_SUFFIXES = {".db-wal", ".db-shm", ".db-journal", ".part"}
 
 
 def add_folder(archive: tarfile.TarFile, copies: Path) -> None:
@@ -24,7 +25,15 @@ def add_folder(archive: tarfile.TarFile, copies: Path) -> None:
         if relative.parts[0] in SKIP or path.suffix in LIVE_SUFFIXES or not path.is_file() or path.is_symlink():
             continue
         if path.suffix != ".db":
-            archive.add(path, arcname=str(relative), recursive=False)
+            # Read whole first: the server may replace, shorten or delete a file at any moment, and that must not end
+            # the backup halfway.
+            try:
+                content = path.read_bytes()
+                entry = archive.gettarinfo(path, arcname=str(relative))
+            except FileNotFoundError:
+                continue
+            entry.size = len(content)
+            archive.addfile(entry, io.BytesIO(content))
             continue
         # A plain copy of a database in use can come out broken, so SQLite makes the copy.
         copy = copies / path.name
