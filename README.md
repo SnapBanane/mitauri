@@ -176,7 +176,7 @@ privacy. "New chat" doesn't delete it.
 
 ## How you write
 
-Mitauri learns how you write so that replies sound like you, not like an assistant. It uses your messages to it, your
+Mitauri itself speaks like a calm, dry butler. It learns how you write so that messages it writes for you sound like you. It uses your messages to it, your
 own lines when an allowed app's notification includes them, and any WhatsApp chat you share with it: export a chat
 without media, share it to "Learn my writing style" and pick which sender is you. Only your own lines leave the phone;
 everyone else's stay out. Lines that look like codes, passwords or links are skipped. They stay in the private data
