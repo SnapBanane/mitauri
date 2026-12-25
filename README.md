@@ -440,7 +440,10 @@ Apache-2.0. The German front end (misaki with espeak-ng) is the one they were tr
 
 ### Who is speaking
 
-Mitauri can recognise your voice in voice mode, and only the voices of people who agreed. Say "Mitauri, lern meine
+This is off, so every voice counts as yours: anyone who can talk to your unlocked phone or your desk computer can use
+everything Mitauri can. Voices you've stored are kept. Set `MITAURI_SPEAKER_ID=on` in `secrets.env` to turn it on.
+
+Mitauri can then recognise your voice in voice mode, and only the voices of people who agreed. Say "Mitauri, lern meine
 Stimme": it explains what it stores, waits for your "Ja", asks your name and has you repeat four sentences, about 30
 seconds. Each recording becomes an embedding, 192 numbers from which the voice can't be rebuilt, and is dropped right
 away. "Vergiss meine Stimme" deletes the voice of whoever says it. The first voice becomes the owner; anyone enrolled

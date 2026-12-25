@@ -62,6 +62,11 @@ class Speaker:
 EVERYONE_IS_OWNER = Speaker(permissions.OWNER)
 
 
+def is_on() -> bool:
+    """Off unless asked for. Every voice then counts as the owner's, and stored voices are kept but not used."""
+    return os.environ.get("MITAURI_SPEAKER_ID") == "on"
+
+
 class Voices:
     def __init__(self, data_dir: Path):
         self._data_dir = data_dir

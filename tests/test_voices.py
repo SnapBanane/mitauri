@@ -7,6 +7,7 @@ import pytest
 
 from mitauri import permissions, voices as voices_module
 from mitauri.__main__ import manage_voices
+from mitauri.api import Api
 from mitauri.voices import SENTENCES, Enrollment, Speaker, Voices
 
 RATE = voices_module.SAMPLE_RATE
@@ -177,3 +178,16 @@ def test_other_talk_about_voices_is_left_to_claude():
 def test_the_label_tells_claude_who_speaks():
     assert Speaker("owner", "Alex", 0.8, 1).label() == "Alex (owner)"
     assert Speaker("guest").label() == "unbekannter Gast"
+
+
+@pytest.mark.parametrize("setting, expected", [(None, False), ("off", False), ("on", True)])
+def test_speaker_recognition_is_off_unless_asked_for(monkeypatch, setting, expected):
+    monkeypatch.delenv("MITAURI_SPEAKER_ID", raising=False)
+    if setting:
+        monkeypatch.setenv("MITAURI_SPEAKER_ID", setting)
+    assert voices_module.is_on() is expected
+
+
+def test_without_speaker_recognition_every_voice_is_the_owner(tmp_path):
+    api = Api(None, "secret", tmp_path, None)
+    assert asyncio.run(api._who(b"\0" * 32000))[0].is_owner

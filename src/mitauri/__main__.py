@@ -23,7 +23,7 @@ from .presence import DEFAULT_SENSOR, Presence, beacon_key, load_key, parse_beac
 from .reminders import Reminders
 from .chat_memory import MODEL as SEARCH_MODEL
 from .speech import GROQ_MODEL, VOICES, WHISPER_THREADS, Speech, kokoro_speed, kokoro_voice, speech_engine, tts_engine, voice_files
-from .voices import Voices
+from .voices import Voices, is_on as speaker_id_is_on
 
 log = logging.getLogger(__name__)
 
@@ -281,7 +281,10 @@ def main() -> None:
     history = ChatMemory(config.data_dir / "chat_memory.db")
     voices = Voices(config.data_dir)
     voices.prune_scores()
-    voices.preload()
+    if speaker_id_is_on():
+        voices.preload()
+    else:
+        voices = None
     api = Api(brain, load_token(config.data_dir), config.data_dir, speech, memory, presence, history,
               voices, Brain(config, memory, guest=True))
     bot = MitauriBot(int(user_id), Brain(config, memory, limited=True), reminders, config, api, api, speech, memory)
