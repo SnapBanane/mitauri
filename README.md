@@ -44,6 +44,7 @@ To try it without Discord: `uv run mitauri ask "Hello"`.
 
 Ask for a reminder in plain language, like "remind me in 20 minutes to call Sam". Reminders that come
 due while Mitauri is off are sent when it starts again. Sending them doesn't use any Claude usage.
+A due reminder rings and vibrates once and stays in the island until you tap "Done" or "In 10 minutes".
 
 The briefing is off by default. Set `MITAURI_BRIEFING_TIME=08:00` in `~/.local/share/mitauri/secrets.env` to turn it on. It uses one
 Claude request a day, and if Mitauri is off for more than 3 hours after that time, it skips that day.

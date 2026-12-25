@@ -481,6 +481,18 @@ def test_stop_only_means_the_alarm_while_it_is_ringing(tmp_path):
     with_api(test, tmp_path)
 
 
+def test_a_reminder_put_off_comes_back_and_is_confirmed_only_once_saved(tmp_path):
+    async def test(session):
+        async with connect(session) as socket:
+            await socket.send_json({"type": "snooze", "id": 6, "text": " "})  # ignored, and nothing is confirmed
+            before = time.time()
+            await socket.send_json({"type": "snooze", "id": 7, "text": "Sam anrufen"})
+            assert await socket.receive_json() == {"type": "snoozed", "id": 7}
+            [(_, text, due, kind)] = Reminders(tmp_path / "reminders.db").pending()
+            assert (text, kind) == ("Sam anrufen", "message") and 595 <= due - before <= 605
+    with_api(test, tmp_path)
+
+
 def test_alarm_notice_reaches_the_phone_and_needs_the_internal_token(tmp_path):
     async def test(session):
         body = {"over": False, "text": "Test"}

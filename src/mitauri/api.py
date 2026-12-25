@@ -68,6 +68,7 @@ GUEST_CONVERSATION_SECONDS = 600  # after this long without a guest speaking, th
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
 MAX_PENDING_REMINDERS = 100
+SNOOZE_MINUTES = 10
 MAX_PREPARES_PER_MINUTE = 8  # each one can reach Groq, which allows 20 requests a minute
 LOOPBACK = ("127.0.0.1", "::1")
 DEVICE = web.RequestKey("device", str)
@@ -509,6 +510,8 @@ class Api:
             self._in_background(socket.send_json({"type": "watch_module", "enabled": modules.is_enabled(self._data_dir, "watch")}))
         elif data["type"] == "stop_alarm":
             wake.request_stop(self._data_dir)
+        elif data["type"] == "snooze":
+            self._snooze(socket, data["id"], data["text"])
         elif data["type"] == "live_dismissed":
             self._live = None
         elif data["type"] == "style_lines":
@@ -517,6 +520,17 @@ class Api:
             future = self._pending.get(data["id"])
             if future and not future.done():
                 future.set_result(data)
+
+    def _snooze(self, socket: web.WebSocketResponse, reminder_id: int, text: str) -> None:
+        """Saved before the phone is told, as it keeps showing the reminder until then."""
+        if not text.strip() or len(text) > MAX_MESSAGE_CHARS:
+            raise ValueError("not a reminder")
+        reminders = Reminders(self._data_dir / "reminders.db")
+        if len(reminders.pending()) >= MAX_PENDING_REMINDERS:
+            return
+        reminders.add(text, datetime.now(timezone.utc) + timedelta(minutes=SNOOZE_MINUTES))
+        record(self._data_dir, "reminder_snoozed")
+        self._in_background(socket.send_json({"type": "snoozed", "id": reminder_id}))
 
     async def _answer(self, device: str, message_id: str, text: str) -> None:
         with trace.request("app"):

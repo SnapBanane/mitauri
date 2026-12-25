@@ -223,9 +223,10 @@ def test_due_reminder_is_sent_once_and_failed_send_is_retried(tmp_path):
     assert "call Sam" in [row[1] for row in bot._reminders.pending()]
     phone.reachable = True
     phone.sent.clear()
+    phone.can_wait.clear()
     asyncio.run(bot._tick())
     asyncio.run(bot._tick())
-    assert phone.sent == [("notify", "call Sam")]
+    assert phone.sent == [("notify", "call Sam")] and phone.can_wait == [True]
     assert [row[1] for row in bot._reminders.pending()] == ["later"]
 
 
@@ -247,7 +248,7 @@ def test_briefing_is_sent_once_a_day(tmp_path):
     bot._phone = phone
     asyncio.run(bot._tick())
     asyncio.run(bot._tick())
-    assert phone.sent == [("notify", "your day")]
+    assert phone.sent == [("notify", "your day")] and phone.can_wait == [False]
 
 
 def test_route_url_encodes_places():
@@ -334,14 +335,16 @@ class FakePhone:
     def __init__(self, reachable: bool):
         self.reachable = reachable
         self.sent = []
+        self.can_wait = []
         self.live = []
 
     async def show_live(self, title, until, detail=""):
         self.live.append((title, detail))
         return True
 
-    async def deliver(self, kind: str, text: str) -> bool:
+    async def deliver(self, kind: str, text: str, snooze: bool = False) -> bool:
         self.sent.append((kind, text))
+        self.can_wait.append(snooze)
         return self.reachable
 
 

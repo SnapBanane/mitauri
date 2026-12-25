@@ -16,6 +16,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -80,6 +81,7 @@ import kotlinx.coroutines.delay
 object Calls {
     private const val CALL_CHANNEL = "calls"
     private const val REMINDER_CHANNEL = "reminders"
+    private const val DUE_CHANNEL = "due" // Its own, as a channel can't be given vibration later.
     private const val CALL_NOTIFICATION = 2
     private const val ALARM_NOTIFICATION = 4
     private const val RING_MILLIS = 45_000L
@@ -166,19 +168,52 @@ object Calls {
         notify(context, "Missed call", text.ifBlank { "Marlin tried to reach you." })
     }
 
-    /** A reminder's text stays hidden on the lock screen until the phone is unlocked. */
+    /** A reminder that's due: it stays in the island and the notifications until it's done or put off. */
+    fun remind(context: Context, text: String) {
+        val application = context.applicationContext
+        val id = newId()
+        fun button(what: String) = PendingIntent.getBroadcast(
+            application, id,
+            Intent(application, ReminderReceiver::class.java).setAction(what).putExtra("id", id).putExtra("text", text),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val later = ActivityAction("In 10 minutes", button(ReminderReceiver.LATER))
+        val done = ActivityAction("Done", button(ReminderReceiver.DONE))
+        val notification = builder(application, DUE_CHANNEL, "Reminder", text)
+            .setOngoing(true) // so "Clear all" leaves it
+            .setDeleteIntent(done.intent) // Android 14 still lets it be swiped away
+        listOf(later, done).forEach { notification.addAction(Notification.Action.Builder(null, it.title, it.intent).build()) }
+        application.getSystemService(NotificationManager::class.java).notify(id, notification.build())
+        Island.setActivity(application, OngoingActivity(ActivityKind.REMINDER, reminderKey(id), text, "", actions = listOf(later, done)))
+    }
+
+    fun reminderOver(context: Context, id: Int) {
+        context.getSystemService(NotificationManager::class.java).cancel(id)
+        Island.clearActivity(reminderKey(id))
+    }
+
+    private fun reminderKey(id: Int) = "reminder-$id"
+
+    private fun newId() = (System.currentTimeMillis() % Int.MAX_VALUE).toInt()
+
     fun notify(context: Context, title: String, text: String) {
         val application = context.applicationContext
+        application.getSystemService(NotificationManager::class.java)
+            .notify(newId(), builder(application, REMINDER_CHANNEL, title, text).setAutoCancel(true).build())
+    }
+
+    /** The text stays hidden on the lock screen until the phone is unlocked. */
+    private fun builder(application: Context, channel: String, title: String, text: String): Notification.Builder {
         createChannels(application)
         val open = PendingIntent.getActivity(
             application, 2, Intent(application, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val hidden = Notification.Builder(application, REMINDER_CHANNEL)
+        val hidden = Notification.Builder(application, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Marlin")
             .setContentText("You have a reminder")
             .build()
-        val notification = Notification.Builder(application, REMINDER_CHANNEL)
+        return Notification.Builder(application, channel)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(text)
@@ -186,10 +221,6 @@ object Calls {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(hidden)
             .setContentIntent(open)
-            .setAutoCancel(true)
-            .build()
-        application.getSystemService(NotificationManager::class.java)
-            .notify((System.currentTimeMillis() % Int.MAX_VALUE).toInt(), notification)
     }
 
     /** Whether a call or reminder would be seen, so the server can use another way if not. */
@@ -210,7 +241,12 @@ object Calls {
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         }
         val reminders = NotificationChannel(REMINDER_CHANNEL, "Reminders", NotificationManager.IMPORTANCE_HIGH)
+        val due = NotificationChannel(DUE_CHANNEL, "Due reminders", NotificationManager.IMPORTANCE_HIGH).apply {
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 300, 200, 300)
+        }
         manager.createNotificationChannel(calls)
+        manager.createNotificationChannel(due)
         manager.createNotificationChannel(reminders)
     }
 }
@@ -221,6 +257,25 @@ class AlarmStopReceiver : BroadcastReceiver() {
         // This can be what starts the app. A new connection sends it as soon as it's open.
         Mitauri.connectIfNeeded()
         if (Mitauri.stopAlarm()) Calls.alarmOver(context)
+    }
+}
+
+/** The buttons on a reminder. */
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val id = intent.getIntExtra("id", 0)
+        if (intent.action == DONE) return Calls.reminderOver(context, id)
+        Mitauri.init(context)
+        Mitauri.connectIfNeeded()
+        // It only goes away once the server says it has it, so it can't get lost on the way.
+        if (!Mitauri.snooze(id, intent.getStringExtra("text").orEmpty())) {
+            Toast.makeText(context, "Not connected. Try again in a moment.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    companion object {
+        const val DONE = "done"
+        const val LATER = "later"
     }
 }
 

@@ -414,7 +414,8 @@ class MitauriBot(discord.Client):
             return await self._check_trip(text)
         # A call that's long overdue, say after the server was off, shouldn't wake anyone.
         ring = kind == CALL and late_seconds < MAX_CALL_LATENESS_SECONDS
-        delivered = bool(self._phone) and await self._phone.deliver("ring" if ring else "notify", text)
+        delivered = bool(self._phone) and await self._phone.deliver(
+            "ring" if ring else "notify", text, snooze=not ring)  # only real reminders can be put off, not a briefing
         if delivered:
             record(self._data_dir, "delivered", kind="call" if ring else "reminder")
         return delivered

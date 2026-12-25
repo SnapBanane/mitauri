@@ -453,7 +453,8 @@ object Mitauri {
                             )
                             "live_clear" -> Island.clearLive()
                             else -> {
-                                Calls.notify(app, "Reminder", data.getString("text"))
+                                if (data.optBoolean("snooze")) Calls.remind(app, data.getString("text"))
+                                else Calls.notify(app, "Reminder", data.getString("text"))
                                 WatchLink.show("Marlin", data.getString("text"))
                             }
                         }
@@ -464,6 +465,7 @@ object Mitauri {
                         webSocket.send(answer.put("type", "answer").put("id", data.getString("id")).toString())
                     }
                 }
+                "snoozed" -> safely { Calls.reminderOver(app, data.getInt("id")) }
                 "watch_module" -> safely { WatchLink.setModuleEnabled(app, data.getBoolean("enabled")) }
                 "get_location" -> safely { sendLocation(webSocket, data.getString("id")) }
             }
@@ -554,6 +556,10 @@ object Mitauri {
     fun dismissLive() {
         socket?.send(JSONObject().put("type", "live_dismissed").toString())
     }
+
+    /** Asks the server to bring a reminder back in 10 minutes. It answers with "snoozed". */
+    fun snooze(id: Int, text: String): Boolean = status == Status.CONNECTED &&
+        socket?.send(JSONObject().put("type", "snooze").put("id", id).put("text", text).toString()) ?: false
 
     /** Returns false when there's no connection to send it on. */
     fun stopAlarm(): Boolean = socket?.send(JSONObject().put("type", "stop_alarm").toString()) ?: false

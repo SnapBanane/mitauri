@@ -120,6 +120,13 @@ class ScreenshotTest {
     @Test fun islandProgress() = onScreen {
         Pill(IslandMode.RUNNING, "", true, camera = camera, activity = OngoingActivity(ActivityKind.PROGRESS, "d", "Update", "", progress = 0.62f)) {}
     }
+    private val due = OngoingActivity(
+        ActivityKind.REMINDER, "e", "Zahnarztrechnung überweisen und danach Sam wegen Samstag anrufen", "",
+        actions = listOf(button("In 10 minutes"), button("Done")),
+    )
+
+    @Test fun islandReminder() = onScreen { Pill(IslandMode.RUNNING, "", true, camera = camera, activity = due) {} }
+    @Test fun islandReminderExpanded() = onScreen { Pill(IslandMode.RUNNING, "", true, expanded = true, camera = camera, activity = due) {} }
     @Test fun islandHotspot() = alert(AlertKind.HOTSPOT, "Hotspot")
     @Test fun islandCharging() = alert(AlertKind.CHARGING, "73%")
     @Test fun islandLowBattery() = alert(AlertKind.LOW_BATTERY, "12%")
