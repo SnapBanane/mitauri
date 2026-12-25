@@ -5,7 +5,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.File
-import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -71,7 +72,7 @@ object DeviceKey {
 internal fun replaceFile(file: File, bytes: ByteArray) {
     val next = File(file.path + ".new")
     next.writeBytes(bytes)
-    if (!next.renameTo(file)) throw IOException("${file.name} couldn't be replaced")
+    Files.move(next.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
 }
 
 /** Keeps the chat history encrypted on disk, with its key held in the secure hardware. */
