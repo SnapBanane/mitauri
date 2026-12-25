@@ -234,7 +234,7 @@ object VoiceMode {
             } catch (_: Exception) {
                 val answer = decision.join() ?: return
                 // Without its last byte the server never acted on it, so asking again can't ask twice.
-                if (finished) answer.over("Mitauri is offline") else ask(answer)
+                if (finished) answer.over("Marlin is offline") else ask(answer)
             }
         }
 
@@ -250,7 +250,7 @@ object VoiceMode {
             Mitauri.readAnswer(Mitauri.voiceQuestion(answer.recording), answer::hear)
             answer.over()
         } catch (_: Exception) {
-            answer.over("Mitauri is offline")
+            answer.over("Marlin is offline")
         }
     }
 

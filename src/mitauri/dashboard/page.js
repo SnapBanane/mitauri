@@ -286,7 +286,7 @@ function laneLabel(event) {
 
 function renderWaterfall(request) {
   const box = $("waterfall");
-  if (!request) return box.replaceChildren(node("p", "No requests yet. Ask Mitauri something.", "dim"));
+  if (!request) return box.replaceChildren(node("p", "No requests yet. Ask Marlin something.", "dim"));
   const items = lanes(request);
   const total = request.end ? request.end.ms : Math.max(1, ...items.map((i) => i.offset + (i.ms || 0)), (Date.now() / 1000 - request.start) * 1000);
   const firstWords = request.events.find((e) => e.stage === "brain_first_words");

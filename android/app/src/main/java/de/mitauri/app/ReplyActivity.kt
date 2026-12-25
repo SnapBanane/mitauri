@@ -69,7 +69,7 @@ class ReplyActivity : FragmentActivity() {
                                 color = MitauriColors.Warning,
                             )
                         }
-                        Text("Mitauri suggested this. Nothing is sent until you confirm.", color = MitauriColors.Muted, fontSize = 14.sp)
+                        Text("Marlin suggested this. Nothing is sent until you confirm.", color = MitauriColors.Muted, fontSize = 14.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             TextButton(onClick = ::finish) { Text("Cancel", color = MitauriColors.AccentSoft) }
                             Button(onClick = { confirm(key, text) }, enabled = text.isNotBlank()) { Text("Confirm and send") }

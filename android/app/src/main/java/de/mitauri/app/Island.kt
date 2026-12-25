@@ -1690,7 +1690,7 @@ private fun VoiceContent(mode: IslandMode, text: String, camera: CameraHole) {
 private fun MessageContent(text: String, camera: CameraHole) {
     var shownText by remember { mutableStateOf(text) }
     if (text.isNotEmpty()) shownText = text
-    AroundCamera(camera, { VoiceLeading(IslandMode.MESSAGE, camera.side) }, { Label("Mitauri", MitauriColors.Muted) })
+    AroundCamera(camera, { VoiceLeading(IslandMode.MESSAGE, camera.side) }, { Label("Marlin", MitauriColors.Muted) })
     Text(
         shownText,
         Modifier.padding(top = 8.dp, bottom = 6.dp),

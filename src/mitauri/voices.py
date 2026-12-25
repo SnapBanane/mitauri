@@ -234,7 +234,7 @@ LEARN = re.compile(r"\blern(?:e|')?\s+meine\s+stimme\b|\bmeine\s+stimme\s+(?:zu\
 FORGET = re.compile(r"\bvergiss\s+meine\s+stimme\b|\blösch(?:e|')?\s+meine\s+stimme\b|\bmeine\s+stimme\s+(?:vergessen|löschen)\b",
                     re.IGNORECASE)
 TYPED_LEARN = ("Deine Stimme lerne ich im Sprachmodus, weil ich sie dafür hören muss. Öffne ihn und sag: "
-               "„Mitauri, lern meine Stimme.“")
+               "„Marlin, lern meine Stimme.“")
 TYPED_FORGET = ("Sag das bitte im Sprachmodus: „Vergiss meine Stimme.“ Dann weiß ich, wessen Stimme ich löschen soll. "
                 "Auf dem Server geht es auch mit: mitauri voices delete NAME")
 

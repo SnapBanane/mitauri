@@ -95,7 +95,7 @@ def say(enrollment: Enrollment, store: Voices, text: str, vector=None, seconds=3
 
 def test_enrolling_by_voice_asks_first_then_learns_four_sentences(store):
     enrollment = Enrollment(store)
-    assert "einverstanden" in say(enrollment, store, "Mitauri, lern meine Stimme", ALEX)
+    assert "einverstanden" in say(enrollment, store, "Marlin, lern meine Stimme", ALEX)
     assert say(enrollment, store, "Ja.", ALEX) == "Danke. Wie heißt du?"
     assert SENTENCES[0] in say(enrollment, store, "Ich heiße Alex", ALEX)
     for sentence in SENTENCES[1:]:
@@ -144,7 +144,7 @@ def test_forgetting_deletes_only_the_speakers_own_voice(store):
     store.add("Anna", "friend", [ANNA])
     enrollment = Enrollment(store)
     assert "nichts von dir" in say(enrollment, store, "Vergiss meine Stimme", STRANGER)
-    assert say(enrollment, store, "Mitauri, vergiss meine Stimme", ANNA) == "Erledigt, Anna. Ich habe deine Stimme gelöscht."
+    assert say(enrollment, store, "Marlin, vergiss meine Stimme", ANNA) == "Erledigt, Anna. Ich habe deine Stimme gelöscht."
     assert [p["name"] for p in store.persons()] == ["Alex"]
 
 

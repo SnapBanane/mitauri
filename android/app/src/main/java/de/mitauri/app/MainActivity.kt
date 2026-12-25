@@ -298,7 +298,7 @@ class MainActivity : FragmentActivity() {
                 }
             },
             SetupItem(
-                "Location", "Only read when Mitauri needs it",
+                "Location", "Only read when Marlin needs it",
                 granted(Manifest.permission.ACCESS_FINE_LOCATION) || granted(Manifest.permission.ACCESS_COARSE_LOCATION),
             ) {
                 askPermissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))

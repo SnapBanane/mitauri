@@ -9,7 +9,7 @@ from datetime import datetime
 
 MAX_REMINDER_CHARS = 500
 MAX_REMINDER_SECONDS = 7 * 86_400
-FILLER = {"mitauri", "jarvis", "bitte", "hey", "please", "mal", "kurz", "doch", "mir", "me"}
+FILLER = {"marlin", "mitauri", "jarvis", "bitte", "hey", "please", "mal", "kurz", "doch", "mir", "me"}
 NUMBERS = {
     "ein": 1, "eine": 1, "einen": 1, "einer": 1, "zwei": 2, "drei": 3, "vier": 4, "fünf": 5, "sechs": 6, "sieben": 7,
     "acht": 8, "neun": 9, "zehn": 10, "elf": 11, "zwölf": 12, "fünfzehn": 15, "zwanzig": 20, "fünfundzwanzig": 25,
@@ -88,7 +88,7 @@ def parse(text: str) -> Instant | None:
 
 
 def _reminder(text: str) -> Instant | None:
-    cleaned = re.sub(r"^(?:(?:hey|hallo) )?(?:(?:mitauri|jarvis)[, ]+)?(?:bitte )?", "", text.strip(), flags=re.IGNORECASE)
+    cleaned = re.sub(r"^(?:(?:hey|hallo) )?(?:(?:marlin|mitauri|jarvis)[, ]+)?(?:bitte )?", "", text.strip(), flags=re.IGNORECASE)
     cleaned = re.sub(r"\b(mal|bitte)\b ?", "", cleaned, flags=re.IGNORECASE).strip()
     match = REMINDER.fullmatch(cleaned)
     if not match:

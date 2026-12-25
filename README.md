@@ -1,6 +1,7 @@
 # Mitauri
 
-A personal AI assistant you talk to in Discord direct messages. It runs on your own device and uses the Claude Code
+A personal AI assistant you talk to in Discord direct messages. Mitauri is the system; the assistant you talk to is
+Marlin, short for "Mitauri's Always-Ready Listening Intelligence Node". It runs on your own device and uses the Claude Code
 CLI, so it draws on your Claude subscription rather than a paid API.
 
 Usage counts against the same limits as your normal Claude use. Keep it for yourself: Anthropic does
@@ -176,7 +177,7 @@ privacy. "New chat" doesn't delete it.
 
 ## How you write
 
-Mitauri itself speaks like a calm, dry butler. It learns how you write so that messages it writes for you sound like you. It uses your messages to it, your
+Marlin itself speaks like a calm, dry butler. It learns how you write so that messages it writes for you sound like you. It uses your messages to it, your
 own lines when an allowed app's notification includes them, and any WhatsApp chat you share with it: export a chat
 without media, share it to "Learn my writing style" and pick which sender is you. Only your own lines leave the phone;
 everyone else's stay out. Lines that look like codes, passwords or links are skipped. They stay in the private data
@@ -443,7 +444,7 @@ Apache-2.0. The German front end (misaki with espeak-ng) is the one they were tr
 This is off, so every voice counts as yours: anyone who can talk to your unlocked phone or your desk computer can use
 everything Mitauri can. Voices you've stored are kept. Set `MITAURI_SPEAKER_ID=on` in `secrets.env` to turn it on.
 
-Mitauri can then recognise your voice in voice mode, and only the voices of people who agreed. Say "Mitauri, lern meine
+Mitauri can then recognise your voice in voice mode, and only the voices of people who agreed. Say "Marlin, lern meine
 Stimme": it explains what it stores, waits for your "Ja", asks your name and has you repeat four sentences, about 30
 seconds. Each recording becomes an embedding, 192 numbers from which the voice can't be rebuilt, and is dropped right
 away. "Vergiss meine Stimme" deletes the voice of whoever says it. The first voice becomes the owner; anyone enrolled
