@@ -122,7 +122,7 @@ def test_a_desk_computer_only_talks_by_voice_and_gets_text_to_speak(tmp_path):
     assert memories == 401  # nothing but /voice
     sentences = [e for e in chat if "sentence" in e]
     assert sentences and not any("audio" in e for e in chat)  # it speaks them itself
-    assert not any("door" in e for e in door) and "Handy" in door[-1]["reply"]  # the door needs the phone's fingerprint
+    assert not any("door" in e for e in door) and "your phone" in door[-1]["reply"]  # the door needs the phone's fingerprint
 
 
 def test_every_sentence_comes_out_equally_loud_and_never_clips():

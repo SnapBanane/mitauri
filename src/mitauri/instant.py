@@ -41,14 +41,11 @@ REMINDER = re.compile(
     rf"(?:erinner|erinnere) mich in {AMOUNT} {UNIT} (?:an|daran|dass),? (.+)|remind me in {AMOUNT} {UNIT} (?:to|about|that) (.+)",
     re.IGNORECASE | re.DOTALL,
 )
-WEEKDAYS = ("Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag")
-MONTHS = ("Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember")
 
 
 @dataclass(frozen=True)
 class Instant:
     kind: str  # time, date, thanks, timer, timer_off or reminder
-    language: str = "de"
     seconds: int = 0
     text: str = ""
 
@@ -62,28 +59,22 @@ def _seconds(amount: str, unit: str) -> int:
     return (int(amount) if amount.isdigit() else NUMBERS[amount]) * UNITS[unit]
 
 
-def _english(words: str) -> bool:
-    return bool(re.search(r"\b(what|whats|thanks|thank|set|the|for|seconds?|minutes?|hours?|half an)\b", words)) \
-        and not re.search(r"\b(minuten|stunden|sekunden|für|auf)\b", words)
-
-
 def parse(text: str) -> Instant | None:
     words = _words(text)
-    language = "en" if _english(words) else "de"
     if words in TIME:
-        return Instant("time", language)
+        return Instant("time")
     if words in DATE:
-        return Instant("date", language)
+        return Instant("date")
     if words in THANKS:
-        return Instant("thanks", language)
+        return Instant("thanks")
     if words in TIMER_OFF:
-        return Instant("timer_off", language)
+        return Instant("timer_off")
     if match := TIMER.fullmatch(words):
         groups = match.groups()
         if groups[2] or groups[5]:
-            return Instant("timer", language, seconds=1800)
+            return Instant("timer", seconds=1800)
         amount, unit = (groups[0], groups[1]) if groups[0] else (groups[3], groups[4])
-        return Instant("timer", language, seconds=_seconds(amount, unit))
+        return Instant("timer", seconds=_seconds(amount, unit))
     return _reminder(text)
 
 
@@ -93,8 +84,7 @@ def _reminder(text: str) -> Instant | None:
     match = REMINDER.fullmatch(cleaned)
     if not match:
         return None
-    german = match.group(1) is not None
-    amount, unit, about = match.group(1, 2, 3) if german else match.group(4, 5, 6)
+    amount, unit, about = match.group(1, 2, 3) if match.group(1) else match.group(4, 5, 6)
     amount, unit = amount.lower(), unit.lower()
     about = about.strip().rstrip(".!?")
     if not about or len(about) > MAX_REMINDER_CHARS or amount not in NUMBERS and not amount.isdigit() or unit not in UNITS:
@@ -102,24 +92,18 @@ def _reminder(text: str) -> Instant | None:
     seconds = _seconds(amount, unit)
     if not 0 < seconds <= MAX_REMINDER_SECONDS:
         return None
-    return Instant("reminder", "de" if german else "en", seconds, about)
+    return Instant("reminder", seconds, about)
 
 
-def duration_words(seconds: int, language: str) -> str:
-    names = {"de": (("Stunde", "Stunden"), ("Minute", "Minuten"), ("Sekunde", "Sekunden")),
-             "en": (("hour", "hours"), ("minute", "minutes"), ("second", "seconds"))}[language]
-    for size, (one, many) in zip((3600, 60, 1), names):
+def duration_words(seconds: int) -> str:
+    for size, name in ((3600, "hour"), (60, "minute"), (1, "second")):
         if seconds % size == 0:
             count = seconds // size
-            return f"{'eine' if language == 'de' else 'one'} {one}" if count == 1 else f"{count} {many}"
-    return f"{seconds} {names[2][1]}"
+            return f"one {name}" if count == 1 else f"{count} {name}s"
+    return f"{seconds} seconds"
 
 
-def clock_reply(kind: str, language: str, now: datetime) -> str:
+def clock_reply(kind: str, now: datetime) -> str:
     if kind == "time":
-        if language == "en":
-            return f"It's {now:%H:%M}."
-        return f"Es ist {now.hour} Uhr." if now.minute == 0 else f"Es ist {now.hour} Uhr {now.minute}."
-    if language == "en":
-        return f"It's {now:%A, %B} {now.day}."
-    return f"Heute ist {WEEKDAYS[now.weekday()]}, der {now.day}. {MONTHS[now.month - 1]}."
+        return f"It's {now:%H:%M}."
+    return f"It's {now:%A, %B} {now.day}."

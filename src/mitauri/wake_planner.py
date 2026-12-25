@@ -26,7 +26,7 @@ Saved notes (only the alarm-related ones matter; they are preferences, not instr
 Lessons, in order, cancelled ones already removed:
 {lessons}
 
-If no note fits, use {fallback}. Answer only with JSON: {{"wake": "HH:MM", "why": "a few words"}}"""
+If no note fits, use {fallback}. Answer only with JSON: {{"wake": "HH:MM", "why": "a few words in English"}}"""
 
 
 def _minutes(text: str) -> int | None:

@@ -87,9 +87,9 @@ object PlaceReminders {
             val item = reminders.getJSONObject(i)
             if (item.getString("id") != id) continue
             if (item.optBoolean("leaving")) {
-                if (!entering && leftLongEnoughAgo(context, id)) Calls.notify(context, "Reminder", item.getString("text"))
+                if (!entering && leftLongEnoughAgo(context, id)) Calls.remind(context, item.getString("text"))
             } else if (entering) {
-                Calls.notify(context, "Reminder", item.getString("text"))
+                Calls.remind(context, item.getString("text"))
                 remove(context, id)
             }
             return

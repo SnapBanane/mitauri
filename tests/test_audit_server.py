@@ -418,7 +418,7 @@ def test_a_left_behind_warning_nobody_could_take_waits(tmp_path):
     phone.sent.clear()
     asyncio.run(bot._tick())
     asyncio.run(bot._tick())
-    assert len(phone.sent) == 1 and "zurückgelassen" in phone.sent[0][1]
+    assert len(phone.sent) == 1 and "left behind" in phone.sent[0][1]
 
 
 def test_a_reminder_comes_on_time_rather_than_at_the_next_check(tmp_path):
@@ -456,7 +456,7 @@ def test_a_leave_alert_survives_an_answer_the_timetable_code_cannot_read(tmp_pat
     bot = make_bot(tmp_path, phone)
     bot._reminders.add(json.dumps(trip_alert(past())), past(), TRIP)
     asyncio.run(bot._tick())
-    assert len(phone.sent) == 1 and "Zeit loszugehen" in phone.sent[0][1]
+    assert len(phone.sent) == 1 and "Time to leave" in phone.sent[0][1]
 
 
 def test_a_leave_alert_waiting_for_the_phone_asks_the_timetable_only_once(tmp_path, monkeypatch):
@@ -544,7 +544,7 @@ def test_any_failure_to_load_the_timetable_warns_the_user(tmp_path, monkeypatch)
     phone = Phone()
     bot = make_bot(tmp_path, phone)
     asyncio.run(bot._tick())
-    assert len(phone.sent) == 1 and "Wecker" in phone.sent[0][1]
+    assert len(phone.sent) == 1 and "Set an alarm" in phone.sent[0][1]
 
 
 def test_discord_is_told_about_a_waiting_reminder_once_it_works_again(tmp_path, monkeypatch):

@@ -1,6 +1,6 @@
 """Speech recognition and voices. The voices always run locally.
 
-Piper speaks. With MITAURI_TTS_ENGINE=kokoro, German replies use Kokoro (see kokoro.py) instead, and Piper takes
+Piper speaks. With MITAURI_TTS_ENGINE=kokoro, German uses Kokoro (see kokoro.py) instead, and Piper takes
 over whenever Kokoro is missing, fails or is slower than real time. English always uses Piper.
 
 With MITAURI_GROQ_API_KEY set, Groq hears instead, which means recordings leave this machine. Only the part of a
@@ -33,13 +33,13 @@ from . import kokoro, trace
 VOICE_ROOT = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 VOICES = {
     "de": ("de/de_DE/thorsten", "de_DE-thorsten"),
-    "en": ("en/en_US/ryan", "en_US-ryan"),
+    "en": ("en/en_GB/alan", "en_GB-alan"),  # Marlin's voice, as it always answers in English
 }
 WAITING = {"de": "Moment.", "en": "One moment."}  # said when Claude goes to a tool without a word
 SAMPLE_RATE = 16_000
 OPUS_RATE = 24_000
 OPUS_BITS_PER_SECOND = 32_000
-VOICE_CACHE_SIZE = 64  # phrases like "Moment, ich denke kurz nach" come back often, and stay in memory only
+VOICE_CACHE_SIZE = 64  # phrases like "One moment, let me think" come back often, and stay in memory only
 VOICE_CACHE_MAX_CHARS = 60
 CONFIDENT_LANGUAGE = 0.8
 GROQ_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
@@ -123,7 +123,8 @@ def opus_bytes(wav: bytes) -> bytes:
 
 def voice_files(language: str) -> tuple[str, str]:
     """Where a voice lives. Medium is for small servers: a sentence took 3.15 s with high and 0.40 s with medium on 2 Arm cores."""
-    quality = "medium" if os.environ.get("MITAURI_VOICE_QUALITY") == "medium" else "high"
+    # Alan doesn't exist in high.
+    quality = "medium" if language == "en" or os.environ.get("MITAURI_VOICE_QUALITY") == "medium" else "high"
     folder, name = VOICES[language]
     return f"{folder}/{quality}", f"{name}-{quality}"
 

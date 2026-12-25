@@ -350,10 +350,14 @@ object Island {
         when (activity.kind) {
             ActivityKind.CALL -> call = activity
             ActivityKind.NAVIGATION -> route = activity
-            else -> running = running.filter { it.key != activity.key } + activity
+            // The last one is shown, and a download's progress mustn't push a reminder away.
+            else -> running = (running.filter { it.key != activity.key } + activity).sortedBy { it.kind == ActivityKind.REMINDER }
         }
+        val due = activity.kind == ActivityKind.REMINDER
+        if (due) picked = null
         backgroundChanged()
-        if (ringing && mode == IslandMode.CALL) changeExpanded(true) // As on the iPhone, its buttons come right away.
+        // As on the iPhone, its buttons come right away.
+        if ((ringing && mode == IslandMode.CALL) || (due && mode == IslandMode.RUNNING)) changeExpanded(true)
     }
 
     fun clearActivity(key: String) {
@@ -1106,6 +1110,7 @@ private fun ExpandedCard(
     title: String,
     status: @Composable () -> Unit,
     onOpen: (() -> Unit)? = null,
+    titleLines: Int = 1,
     trailing: @Composable () -> Unit = {},
     buttons: (@Composable () -> Unit)? = null,
 ) {
@@ -1122,7 +1127,7 @@ private fun ExpandedCard(
                     contentAlignment = Alignment.Center,
                 ) { leading() }
                 Column(Modifier.padding(start = 12.dp, end = 8.dp)) {
-                    Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = titleLines, overflow = TextOverflow.Ellipsis)
                     status()
                 }
             }
@@ -1502,6 +1507,7 @@ private fun ActivityContent(
     onAction: (ActivityAction) -> Unit,
 ) {
     val isCall = activity.kind == ActivityKind.CALL
+    val isReminder = activity.kind == ActivityKind.REMINDER
     val colour = when (activity.kind) {
         ActivityKind.CALL -> MitauriColors.Success
         ActivityKind.ELAPSED -> MitauriColors.Danger
@@ -1513,8 +1519,8 @@ private fun ActivityContent(
         // A call's answer and end buttons are round and on the right. Speaker, mute and the like go underneath.
         val (round, others) = activity.actions.partition { isCall && actionRole(it.title) != ActionRole.OTHER }
         val buttons: @Composable () -> Unit = {
-            others.forEach { action -> Chip(action.title, { onAction(action) }) }
-            if (!isCall) Chip("Open", { onOpen(activity) }, primary = true)
+            others.forEach { action -> Chip(action.title, { onAction(action) }, primary = isReminder && action === others.last()) }
+            if (!isCall && !isReminder) Chip("Open", { onOpen(activity) }, primary = true)
         }
         ExpandedCard(
             leading = { ActivityIcon(activity, colour, 20.dp) },
@@ -1527,6 +1533,7 @@ private fun ActivityContent(
                 }
             },
             onOpen = { onOpen(activity) },
+            titleLines = if (isReminder) 3 else 1,
             trailing = { round.forEach { action -> CallButton(actionRole(action.title), action.title) { onAction(action) } } },
             buttons = buttons.takeIf { others.isNotEmpty() || !isCall },
         )
@@ -1549,7 +1556,7 @@ private fun ActivityContent(
 private fun ActivityIcon(activity: OngoingActivity, colour: Color, iconSize: Dp) {
     when (activity.kind) {
         ActivityKind.CALL -> TintedIcon(R.drawable.ic_call, colour, iconSize)
-        ActivityKind.ALARM -> TintedIcon(R.drawable.ic_bell, colour, iconSize)
+        ActivityKind.ALARM, ActivityKind.REMINDER -> TintedIcon(R.drawable.ic_bell, colour, iconSize)
         ActivityKind.ELAPSED -> Canvas(Modifier.padding(start = 2.dp).size(iconSize * 0.6f)) { drawCircle(colour) }
         ActivityKind.PROGRESS -> Canvas(Modifier.size(iconSize)) {
             val stroke = Stroke(size.width * 0.16f, cap = StrokeCap.Round)

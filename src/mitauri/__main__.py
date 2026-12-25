@@ -162,7 +162,7 @@ def main() -> None:
     if args.command == "wake-test":
         # Only here, in a terminal: it's loud, and it may be in a bedroom.
         settings = wake.load_settings(config.data_dir)
-        audio = wake.with_tone(Speech(config.data_dir).synthesize("Das ist ein Test von Marlin. Guten Morgen!", "de"))
+        audio = wake.with_tone(Speech(config.data_dir).synthesize("This is a test from Marlin. Good morning!", "en"))
         print("Playing once on", settings["device"], "- press Ctrl+C or run mitauri wake-stop to stop it")
         reached = alarm_notice(config.data_dir, over=False, text="Test des Weckers")
         print("Phone notification:", "sent" if reached else "not delivered. Is the server running and the phone connected?")

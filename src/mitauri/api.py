@@ -68,6 +68,7 @@ GUEST_CONVERSATION_SECONDS = 600  # after this long without a guest speaking, th
 PREPARED_MAX_AGE_SECONDS = 30
 MAX_INSTANT_NOTES = 10
 MAX_PENDING_REMINDERS = 100
+SNOOZE_MINUTES = 10
 MAX_PREPARES_PER_MINUTE = 8  # each one can reach Groq, which allows 20 requests a minute
 LOOPBACK = ("127.0.0.1", "::1")
 DEVICE = web.RequestKey("device", str)
@@ -501,7 +502,7 @@ class Api:
                 raise ValueError("message too long")
             if wake.is_ringing(self._data_dir) and is_stop_command(data["text"]):
                 wake.request_stop(self._data_dir)
-                self._in_background(self._send_reply(device, data["id"], "Wecker aus. Guten Morgen!"))
+                self._in_background(self._send_reply(device, data["id"], "Alarm off. Good morning."))
                 return
             # A separate task, because answering may need this socket to fetch the location.
             self._in_background(self._answer(device, data["id"], data["text"]))
@@ -509,6 +510,8 @@ class Api:
             self._in_background(socket.send_json({"type": "watch_module", "enabled": modules.is_enabled(self._data_dir, "watch")}))
         elif data["type"] == "stop_alarm":
             wake.request_stop(self._data_dir)
+        elif data["type"] == "snooze":
+            self._snooze(socket, data["id"], data["text"])
         elif data["type"] == "live_dismissed":
             self._live = None
         elif data["type"] == "style_lines":
@@ -517,6 +520,17 @@ class Api:
             future = self._pending.get(data["id"])
             if future and not future.done():
                 future.set_result(data)
+
+    def _snooze(self, socket: web.WebSocketResponse, reminder_id: int, text: str) -> None:
+        """Saved before the phone is told, as it keeps showing the reminder until then."""
+        if not text.strip() or len(text) > MAX_MESSAGE_CHARS:
+            raise ValueError("not a reminder")
+        reminders = Reminders(self._data_dir / "reminders.db")
+        if len(reminders.pending()) >= MAX_PENDING_REMINDERS:
+            return
+        reminders.add(text, datetime.now(timezone.utc) + timedelta(minutes=SNOOZE_MINUTES))
+        record(self._data_dir, "reminder_snoozed")
+        self._in_background(socket.send_json({"type": "snoozed", "id": reminder_id}))
 
     async def _answer(self, device: str, message_id: str, text: str) -> None:
         with trace.request("app"):
@@ -532,7 +546,7 @@ class Api:
             if socket is not None and not socket.closed:  # never held back: a door must not open minutes later
                 await socket.send_json({"type": "door_command"})
                 # The phone reports what really happened, as it can still refuse or be cancelled.
-                await self._send_reply(device, message_id, "Einen Moment, die Tür.")
+                await self._send_reply(device, message_id, "One moment, the door.")
             return
         self._keep_style_lines(style.MITAURI, [text])
         if self._voices and (how := typed_reply(text)):
@@ -541,8 +555,8 @@ class Api:
             return
         if answer := await self._instant_reply(text):
             trace.emit("instant")
-            sent = await self._send_reply(device, message_id, answer[0])
-            trace.emit("delivery", status="ok" if sent else "error", live={"text": answer[0]})
+            sent = await self._send_reply(device, message_id, answer)
+            trace.emit("delivery", status="ok" if sent else "error", live={"text": answer})
             return
         async with self._turn:
             # Decided from the typed words, which outside text can't change. It's good for one send, for this message.
@@ -614,7 +628,7 @@ class Api:
             trace.emit("photo", bytes=len(image), live={"text": text})
             async with self._turn:
                 try:
-                    reply = await self._brain.ask(text or "Was siehst du auf diesem Bild?", image=("image/jpeg", encoded))
+                    reply = await self._brain.ask(text or "What do you see in this picture?", image=("image/jpeg", encoded))
                 except BrainError as error:
                     log.warning("A chat reply failed")
                     reply = f"Something went wrong: {error}"
@@ -652,17 +666,16 @@ class Api:
         await phone.send_json({"type": "update_available"})
         return web.json_response({"told_phone": True})
 
-    async def _instant_reply(self, text: str, speaker: Speaker = EVERYONE_IS_OWNER) -> tuple[str, str] | None:
-        """Answers without Claude if it can, as (reply, language). None means Claude handles it, also after a failure."""
+    async def _instant_reply(self, text: str, speaker: Speaker = EVERYONE_IS_OWNER) -> str | None:
+        """Answers without Claude if it can. None means Claude handles it, also after a failure."""
         request = instant.parse(text)
         if request is None or not permissions.allows(speaker.role, request.kind):
             return None  # a guest's reminder goes to the guests' Claude, which can't set one and says so
-        german = request.language == "de"
         if request.kind in ("time", "date"):
             now = datetime.now(ZoneInfo(os.environ.get("MITAURI_TIMEZONE", "Europe/Berlin")))
-            reply = instant.clock_reply(request.kind, request.language, now)
+            reply = instant.clock_reply(request.kind, now)
         elif request.kind == "thanks":
-            reply = "Gerne." if german else "You're welcome."
+            reply = "You're welcome."
         else:
             reply = await asyncio.to_thread(self._do_instant, request)
             if reply is None:
@@ -671,26 +684,25 @@ class Api:
             # Claude didn't see this exchange, so it hears about it with the next message.
             self._instant_notes = [*self._instant_notes, f"{text} -> {reply}"][-MAX_INSTANT_NOTES:]
             self._remember(text, reply)
-        return reply, request.language
+        return reply
 
     def _do_instant(self, request: instant.Instant) -> str | None:
-        german = request.language == "de"
-        length = instant.duration_words(request.seconds, request.language)
+        length = instant.duration_words(request.seconds)
         try:
             if request.kind == "reminder":
                 reminders = Reminders(self._data_dir / "reminders.db")
                 if len(reminders.pending()) >= MAX_PENDING_REMINDERS:
                     return None
                 reminders.add(request.text, datetime.now(timezone.utc) + timedelta(seconds=request.seconds))
-                return f"Alles klar, in {length}." if german else f"Okay, in {length}."
+                return f"Very well, in {length}."
             if not modules.is_enabled(self._data_dir, "island"):
                 return None
             from .modules import island
             if request.kind == "timer_off":
                 answer = island.clear_countdown()
-                return None if "error" in answer else ("Timer aus." if german else "Timer off.")
+                return None if "error" in answer else "Timer off."
             answer = island.start_countdown("Timer", request.seconds / 60)
-            return None if "error" in answer else (f"Timer läuft, {length}." if german else f"Timer set, {length}.")
+            return None if "error" in answer else f"Timer set, {length}."
         except Exception:
             log.exception("An instant request failed, so Claude takes it")
             return None
@@ -773,7 +785,7 @@ class Api:
         words, known = self._take_prepared(pcm)
         hearing = asyncio.create_task(self._heard(pcm, words))
         speaker, speech_seconds = await self._who(pcm, known)
-        transcript, language = await hearing
+        transcript, _ = await hearing
         if desk:
             transcript = without_wake_word(transcript)
         if current := trace.current():
@@ -782,11 +794,11 @@ class Api:
         response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
         await response.prepare(request)
         phone = _PhoneStream(response)
-        await phone.send({"transcript": transcript, "language": language})
+        await phone.send({"transcript": transcript, "language": "en"})
         reply = ""
         if wake.is_ringing(self._data_dir) and is_stop_command(transcript):
             wake.request_stop(self._data_dir)
-            reply = "Wecker aus."
+            reply = "Alarm off."
         elif desk and is_stop_command(transcript):
             trace.emit("stopped")  # "Jarvis, stopp" only cut the last answer off, so there's nothing to say
         elif transcript and self._enrollment and (answer := self._enrollment.handle(transcript, speaker, speech_seconds)):
@@ -795,8 +807,8 @@ class Api:
             await phone.send(await self._voice_event(answer, "de", voice))
         elif is_door_command(transcript) and modules.is_enabled(self._data_dir, "door"):
             if desk:
-                reply = "Die Tür öffne ich nur über dein Handy, weil es deinen Fingerabdruck braucht."
-                await phone.send(await self._voice_event(reply, "de", voice))
+                reply = "I only open the door from your phone, as it needs your fingerprint."
+                await phone.send(await self._voice_event(reply, "en", voice))
             elif permissions.allows(speaker.role, "door"):
                 record(self._data_dir, "door_command", via="voice")
                 trace.emit("door")
@@ -804,18 +816,18 @@ class Api:
             else:
                 record(self._data_dir, "door_refused", via="voice")
                 trace.emit("door", status="refused")
-                reply = "Die Tür öffne ich nur für meinen Nutzer."
-                await phone.send(await self._voice_event(reply, "de", voice))
+                reply = "I only open the door for my user."
+                await phone.send(await self._voice_event(reply, "en", voice))
         elif transcript and (answer := await self._instant_reply(transcript, speaker)):
             trace.emit("instant")
-            reply = answer[0]
-            await phone.send(await self._voice_event(*answer, voice))
+            reply = answer
+            await phone.send(await self._voice_event(answer, "en", voice))
             log.info("Voice timing: heard in %.2f s, answered instantly at %.2f s", heard, time.monotonic() - started)
         elif transcript:
             splitter = SentenceSplitter()
             phrases: asyncio.Queue[str | None] = asyncio.Queue()
             # Voices are made while Claude is still writing, and travel with the text to save a second request.
-            voicing = asyncio.create_task(self._send_voices(phone, phrases, language, voice))
+            voicing = asyncio.create_task(self._send_voices(phone, phrases, "en", voice))
             first_words = None
             brain, message = self._brain_for(speaker, transcript)
             # Speech never gets a send permission, as a recognised voice is still no proof, so nobody nearby can send as the user.
@@ -828,7 +840,7 @@ class Api:
                             # It's only spoken, because it isn't part of Claude's reply.
                             if first_words is None:
                                 first_words = time.monotonic() - started
-                                phrases.put_nowait(WAITING.get(language, WAITING["en"]))
+                                phrases.put_nowait(WAITING["en"])
                             continue
                         if first_words is None and piece.strip():
                             first_words = time.monotonic() - started
@@ -845,7 +857,7 @@ class Api:
                     phrases.put_nowait(reply)
                 except Exception:  # whatever it was, the user is waiting for an answer
                     log.exception("A chat reply failed")
-                    reply = "Da ist etwas schiefgelaufen."
+                    reply = "Something went wrong."
                     phrases.put_nowait(reply)
                 finally:
                     phrases.put_nowait(None)

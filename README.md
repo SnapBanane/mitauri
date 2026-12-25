@@ -44,6 +44,7 @@ To try it without Discord: `uv run mitauri ask "Hello"`.
 
 Ask for a reminder in plain language, like "remind me in 20 minutes to call Sam". Reminders that come
 due while Mitauri is off are sent when it starts again. Sending them doesn't use any Claude usage.
+A due reminder rings and vibrates once and stays in the island until you tap "Done" or "In 10 minutes".
 
 The briefing is off by default. Set `MITAURI_BRIEFING_TIME=08:00` in `~/.local/share/mitauri/secrets.env` to turn it on. It uses one
 Claude request a day, and if Mitauri is off for more than 3 hours after that time, it skips that day.
@@ -414,13 +415,16 @@ request falls back to local Whisper. Without a key, nothing but text leaves your
 Whisper for clips under two seconds, and Piper for the voice. All run locally and are downloaded on first
 start, about 1.1 GB in all, and recognition needs about 2 GB of memory. If it hears worse than before, set
 `MITAURI_SPEECH_ENGINE=whisper`, which is slower. The server log's `Voice timing` lines show how long
-each reply took. If Claude goes to a tool without saying anything, Mitauri says "Moment." right then. Your
+each reply took. If Claude goes to a tool without saying anything, Marlin says "One moment." right then. Your
 words still go to Claude as text. Voice mode doesn't run over the lock screen. Recordings go to Groq as FLAC,
 which is lossless and about 40 % smaller than WAV.
 
 ### The voice
 
-Piper speaks. A Kokoro voice can speak German instead: it sounds more natural, but on 4 x86 cores a typical
+Marlin always answers in English, with Piper's British voice Alan, and understands German and English. Messages it
+writes for you stay in the language of the chat. The licence of the voice Alan forbids commercial use. What's still
+said in German, like learning a voice, uses Piper's Thorsten. A Kokoro voice can speak German instead: it sounds more
+natural, but on 4 x86 cores a typical
 sentence takes 1.2 to 1.8 s where Piper takes 0.2 s, and it needs about 430 MB more memory, so it's off. Replies are
 spoken sentence by sentence while Claude writes, and Kokoro is faster than real time, so only the first sentence
 waits. With Kokoro on, Piper takes over by itself when the Kokoro files are missing, when Kokoro fails, or when a sentence took longer

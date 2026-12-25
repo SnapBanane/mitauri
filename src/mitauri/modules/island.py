@@ -40,7 +40,7 @@ def start_countdown(title: str, minutes: float, detail: str | None = None, remin
     if remind_at_end:
         reminders = Reminders(data_dir() / "reminders.db")
         if len(reminders.pending()) < MAX_PENDING_REMINDERS:
-            text = f"{title[:MAX_TITLE_CHARS]}: Zeit ist um."
+            text = f"{title[:MAX_TITLE_CHARS]}: time is up."
             reminder = reminders.add(text, datetime.now(timezone.utc) + timedelta(minutes=minutes))
             (data_dir() / "countdown-reminder").write_text(json.dumps({"id": reminder, "text": text}))
     return answer

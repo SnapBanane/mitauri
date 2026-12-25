@@ -6,7 +6,7 @@ import android.service.notification.StatusBarNotification
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-enum class ActivityKind { CALL, NAVIGATION, ALARM, ELAPSED, PROGRESS }
+enum class ActivityKind { CALL, NAVIGATION, ALARM, ELAPSED, PROGRESS, REMINDER }
 
 /** A button the app itself put on its notification, such as Answer, Hang up or Snooze. */
 data class ActivityAction(val title: String, val intent: PendingIntent?)

@@ -472,12 +472,24 @@ def test_stop_only_means_the_alarm_while_it_is_ringing(tmp_path):
             assert not (tmp_path / "wake_stop").exists()
             (tmp_path / "wake_ringing").touch()
             await socket.send_json({"type": "message", "id": "2", "text": "Stopp!"})
-            assert "Wecker aus" in (await socket.receive_json())["text"]
+            assert "Alarm off" in (await socket.receive_json())["text"]
             assert (tmp_path / "wake_stop").exists()
             (tmp_path / "wake_stop").unlink()
             await socket.send_json({"type": "stop_alarm"})
             await asyncio.sleep(0.05)
             assert (tmp_path / "wake_stop").exists()
+    with_api(test, tmp_path)
+
+
+def test_a_reminder_put_off_comes_back_and_is_confirmed_only_once_saved(tmp_path):
+    async def test(session):
+        async with connect(session) as socket:
+            await socket.send_json({"type": "snooze", "id": 6, "text": " "})  # ignored, and nothing is confirmed
+            before = time.time()
+            await socket.send_json({"type": "snooze", "id": 7, "text": "Sam anrufen"})
+            assert await socket.receive_json() == {"type": "snoozed", "id": 7}
+            [(_, text, due, kind)] = Reminders(tmp_path / "reminders.db").pending()
+            assert (text, kind) == ("Sam anrufen", "message") and 595 <= due - before <= 605
     with_api(test, tmp_path)
 
 
@@ -708,10 +720,10 @@ def test_voice_returns_transcript_and_reply(tmp_path):
     async def test(session):
         response = await session.post(f"{BASE}/voice", data=b"audio", headers=signed("POST", "/voice", b"audio"))
         events = [json.loads(line) for line in (await response.read()).splitlines()]
-        assert events[0] == {"transcript": "hallo", "language": "de"}
+        assert events[0] == {"transcript": "hallo", "language": "en"}  # what the answer is spoken in
         spoken = [e for e in events if "sentence" in e]
         assert [e["sentence"] for e in spoken] == ["Um 9.15 gibt es Tee.", "Hier: Ende"]
-        assert [base64.b64decode(e["audio"]).decode() for e in spoken] == ["de:Um 9.15 gibt es Tee.", "de:Hier: Ende"]
+        assert [base64.b64decode(e["audio"]).decode() for e in spoken] == ["en:Um 9.15 gibt es Tee.", "en:Hier: Ende"]
         assert events[-1] == {"reply": "Um 9.15 gibt es Tee. Hier: https://x.de/a Ende"}
     with_api(test, tmp_path)
 
@@ -792,7 +804,7 @@ def test_a_guest_voice_gets_its_own_claude_no_door_and_no_reminder(tmp_path, mon
     heard = asyncio.run(run())
     assert guest_brain.messages[0] == "[Sprecher: unbekannter Gast, ohne Zugriff auf die Daten deines Nutzers]\nWas steht in meinem Kalender?"
     assert guest_brain.resets == 1  # the first guest starts a fresh conversation, the next ones within 10 minutes don't
-    assert not any("door" in e for e in heard["guest_door"]) and heard["guest_door"][-1]["reply"] == "Die Tür öffne ich nur für meinen Nutzer."
+    assert not any("door" in e for e in heard["guest_door"]) and heard["guest_door"][-1]["reply"] == "I only open the door for my user."
     assert Reminders(tmp_path / "reminders.db").pending() == []  # the guest's reminder went to the guests' Claude instead
     assert "Erinner mich" in guest_brain.messages[1]
     assert {"door": True} in heard["owner_door"]
@@ -823,7 +835,7 @@ def voice_events_for(tmp_path, pieces):
 
 def test_a_silent_tool_call_is_filled_once_and_stays_out_of_the_reply(tmp_path):
     events = voice_events_for(tmp_path, [TOOL_CALL, TOOL_CALL, "Um neun. "])
-    assert [e["sentence"] for e in events if "sentence" in e] == ["Moment.", "Um neun."]
+    assert [e["sentence"] for e in events if "sentence" in e] == ["One moment.", "Um neun."]
     assert events[-1]["reply"] == "Um neun."
 
 
@@ -911,7 +923,7 @@ def test_silence_skips_claude(tmp_path):
     async def test(session):
         response = await session.post(f"{BASE}/voice", data=b"", headers=signed("POST", "/voice"))
         events = [json.loads(line) for line in (await response.read()).splitlines()]
-        assert events == [{"transcript": "", "language": "de"}, {"reply": ""}]
+        assert events == [{"transcript": "", "language": "en"}, {"reply": ""}]
     with_api(test, tmp_path)
 
 
@@ -1289,12 +1301,12 @@ def test_everything_else_goes_to_claude(text):
 
 def test_clock_replies_and_lengths():
     now = datetime(2026, 11, 1, 18, 42)
-    assert instant.clock_reply("time", "de", now) == "Es ist 18 Uhr 42."
-    assert instant.clock_reply("time", "de", now.replace(minute=0)) == "Es ist 18 Uhr."
-    assert instant.clock_reply("date", "de", now) == "Heute ist Sonntag, der 1. November."
-    assert instant.duration_words(300, "de") == "5 Minuten"
-    assert instant.duration_words(3600, "de") == "eine Stunde"
-    assert instant.duration_words(90, "en") == "90 seconds"
+    assert instant.clock_reply("time", now) == "It's 18:42."
+    assert instant.clock_reply("time", now.replace(minute=0)) == "It's 18:00."
+    assert instant.clock_reply("date", now) == "It's Sunday, November 1."
+    assert instant.duration_words(300) == "5 minutes"
+    assert instant.duration_words(3600) == "one hour"
+    assert instant.duration_words(90) == "90 seconds"
 
 
 class SayingSpeech(FakeSpeech):
@@ -1339,7 +1351,7 @@ def test_instant_answers_skip_claude_but_claude_hears_about_them_later(tmp_path)
         events = await say("Wie spät ist es?")
         assert brain.asked == 0
         spoken = [e for e in events if "sentence" in e]
-        assert len(spoken) == 1 and spoken[0]["sentence"].startswith("Es ist") and spoken[0]["audio"]
+        assert len(spoken) == 1 and spoken[0]["sentence"].startswith("It's ") and base64.b64decode(spoken[0]["audio"]).startswith(b"en:")
         assert events[-1]["reply"] == spoken[0]["sentence"]
         await say("Und in Tokio?")
         assert "Wie spät ist es?" in brain.seen[0] and brain.seen[0].endswith("Und in Tokio?")
@@ -1351,7 +1363,7 @@ def test_instant_answers_skip_claude_but_claude_hears_about_them_later(tmp_path)
 def test_instant_reminder_is_saved_for_the_right_time(tmp_path):
     async def test(say, brain, api):
         events = await say("Erinner mich in 10 Minuten an den Ofen")
-        assert events[-1]["reply"] == "Alles klar, in 10 Minuten."
+        assert events[-1]["reply"] == "Very well, in 10 minutes."
         pending = Reminders(tmp_path / "reminders.db").pending()
         assert len(pending) == 1 and pending[0][1] == "den Ofen"
         assert brain.asked == 0
@@ -1366,7 +1378,7 @@ def test_timer_uses_the_island_and_a_failure_goes_to_claude(tmp_path, monkeypatc
     async def test(say, brain, api):
         events = await say("Stell einen Timer auf 5 Minuten")
         assert started == [5.0] and brain.asked == 0
-        assert events[-1]["reply"] == "Timer läuft, 5 Minuten."
+        assert events[-1]["reply"] == "Timer set, 5 minutes."
         monkeypatch.setattr(island, "start_countdown", lambda title, minutes: {"error": "phone gone"})
         events = await say("Stell einen Timer auf 5 Minuten")
         assert brain.asked == 1 and events[-1]["reply"] == "answer"

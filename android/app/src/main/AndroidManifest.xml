@@ -160,6 +160,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".PlaceReminders$PlaceReceiver"
             android:exported="false" />
 

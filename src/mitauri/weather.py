@@ -65,5 +65,5 @@ def _fetch(place: tuple[float, float]) -> dict:
 def rain_tip(hours: list[dict]) -> str | None:
     """Worth a mention only if rain is likely soon, in the next two hours."""
     if any(hour["rain_chance_percent"] is not None and hour["rain_chance_percent"] >= RAIN_LIKELY_PERCENT for hour in hours[:2]):
-        return "Nimm einen Schirm mit."
+        return "Take an umbrella."
     return None

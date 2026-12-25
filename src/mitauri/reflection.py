@@ -49,7 +49,7 @@ the user's preferences, and pitfalls seen today, in under 1200 characters. Write
 tasks, and leave the list empty when nothing is worth learning: an empty answer is a good answer.
 retire: names of skills that today showed to be wrong, or that another skill now covers.
 ideas: at most {max_ideas}. Abilities Marlin lacked today, that a change to its code could add. Only gaps the user
-really ran into, each with a German title the user understands and a short German reason.
+really ran into, each with a title the user understands and a short reason, in English.
 
 Never write steps that use open_door, reply_to_notification, send_to_watch, propose_code_change or anything that sends
 a message or opens something for the user without them asking. Those only ever happen on a direct request.
@@ -198,18 +198,18 @@ def last_report(data_dir: Path) -> dict:
 
 
 def summary(report: dict) -> str | None:
-    """The message for the phone, in German like the other notifications. None when there's nothing to say."""
+    """The message for the phone. None when there's nothing to say."""
     parts = []
     if report["learned"]:
-        parts.append(f"Neu gelernt: {', '.join(report['learned'])}")
+        parts.append(f"New: {', '.join(report['learned'])}")
     if report["refined"]:
-        parts.append(f"Verbessert: {', '.join(report['refined'])}")
+        parts.append(f"Improved: {', '.join(report['refined'])}")
     if report["retired"]:
-        parts.append(f"Aussortiert: {', '.join(report['retired'])}")
+        parts.append(f"Dropped: {', '.join(report['retired'])}")
     if report["ideas"]:
         ideas = "; ".join(idea["title"] for idea in report["ideas"])
-        parts.append(f"Idee{'n' if len(report['ideas']) > 1 else ''}: {ideas}. Sag „bau das“, wenn du willst")
-    return ("Heute Nacht dazugelernt. " + ". ".join(parts) + ".") if parts else None
+        parts.append(f"Idea{'s' if len(report['ideas']) > 1 else ''}: {ideas}. Say \"build that\" if you like")
+    return ("Learned overnight. " + ". ".join(parts) + ".") if parts else None
 
 
 def is_due(now: datetime, at: str, last_date: str | None) -> bool:
