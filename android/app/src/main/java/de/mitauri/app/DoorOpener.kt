@@ -76,6 +76,33 @@ object DoorLogin {
 }
 
 /**
+ * When the door page may be touched. The page can report itself loaded several times, and the answer to a touch comes
+ * a moment later, so without this a second one could press the button twice or send the login twice.
+ */
+class DoorSteps(private val maxLogins: Int) {
+    enum class Next { WAIT, TOUCH, GIVE_UP }
+
+    private var asking = false
+    private var pressed = false
+    private var logins = 0
+
+    fun next(): Next = when {
+        pressed || asking -> Next.WAIT
+        logins >= maxLogins -> Next.GIVE_UP
+        else -> {
+            asking = true
+            Next.TOUCH
+        }
+    }
+
+    fun answered(what: String?) {
+        asking = false
+        if (what == "open") pressed = true
+        if (what == "login") logins++
+    }
+}
+
+/**
  * Opens the door from a spoken or typed command. Every opening is logged to the user by name, so it
  * never retries a press, ignores repeats, and leaves a few seconds to cancel a misheard command.
  */
@@ -122,8 +149,14 @@ object DoorOpener {
             Island.hide()
             return
         }
-        lastCommand = now
         Island.show(app, IslandMode.MESSAGE, "Opening door, tap to cancel")
+        // Opening unseen would take away the only chance to cancel, so the door app and its fingerprint take over.
+        if (!Island.isOnScreen && !Island.embedded) {
+            Island.hideMessage()
+            Door.open(app)
+            return
+        }
+        lastCommand = now
         val start = Runnable {
             pending = null
             press(app, login.first, login.second)
@@ -135,8 +168,7 @@ object DoorOpener {
     @SuppressLint("SetJavaScriptEnabled")
     private fun press(app: Context, user: String, password: String) {
         Island.update(IslandMode.MESSAGE, "Opening door")
-        var pressed = false
-        var loginAttempts = 0
+        val steps = DoorSteps(MAX_LOGIN_ATTEMPTS)
         var basicAuthTried = false
         val view = WebView(app)
         webView = view
@@ -148,21 +180,27 @@ object DoorOpener {
         view.settings.allowContentAccess = false
         view.layout(0, 0, 1080, 1920)
 
-        fun step() {
-            if (pressed || webView !== view) return
-            if (loginAttempts >= MAX_LOGIN_ATTEMPTS) {
-                main.removeCallbacks(giveUp)
-                end(app, view, "Door login failed. Check it in Settings.")
-                return
+        val step = Runnable {
+            if (webView !== view) return@Runnable
+            when (steps.next()) {
+                DoorSteps.Next.WAIT -> return@Runnable
+                DoorSteps.Next.GIVE_UP -> {
+                    main.removeCallbacks(giveUp)
+                    end(app, view, "Door login failed. Check it in Settings.")
+                    return@Runnable
+                }
+                DoorSteps.Next.TOUCH -> Unit
             }
             view.evaluateJavascript("($FILL_FN)(${JSONObject.quote(user)}, ${JSONObject.quote(password)})") { raw ->
-                when (raw?.trim('"')) {
+                val answer = raw?.trim('"')
+                steps.answered(answer)
+                when (answer) {
                     "open" -> {
-                        pressed = true
+                        lastCommand = SystemClock.elapsedRealtime() // Repeats are held off from the press on, however slow the page was.
                         main.removeCallbacks(giveUp)
                         main.postDelayed({ end(app, view, "Door button pressed") }, RESULT_DELAY_MILLIS)
                     }
-                    "login" -> loginAttempts++
+                    "login" -> Unit // The next page follows.
                     else -> {
                         main.removeCallbacks(giveUp)
                         end(app, view, "No door button found. Door not opened.")
@@ -174,7 +212,9 @@ object DoorOpener {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = !isTrusted(request?.url)
 
             override fun onPageFinished(page: WebView?, url: String?) {
-                if (isTrusted(url?.let(Uri::parse))) main.postDelayed({ step() }, PAGE_DELAY_MILLIS)
+                if (!isTrusted(url?.let(Uri::parse))) return
+                main.removeCallbacks(step) // One page can report this more than once.
+                main.postDelayed(step, PAGE_DELAY_MILLIS)
             }
 
             override fun onReceivedHttpAuthRequest(page: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {

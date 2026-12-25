@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.File
+import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -20,6 +21,9 @@ import javax.crypto.spec.GCMParameterSpec
 object DeviceKey {
     private const val ALIAS = "mitauri-device"
     private val keyStore get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    @Volatile
+    private var deviceId: String? = null // Kept, because looking up the public key takes several calls to the secure hardware.
 
     fun publicKeyBytes(): ByteArray {
         val store = keyStore
@@ -39,13 +43,14 @@ object DeviceKey {
     fun publicKeyBase64(): String = Base64.encodeToString(publicKeyBytes(), Base64.NO_WRAP)
 
     fun delete() {
+        deviceId = null
         keyStore.deleteEntry(ALIAS)
     }
 
     /** The value of the header that proves this request came from this phone, just now. */
     fun authHeader(method: String, path: String, body: ByteArray = ByteArray(0)): String {
-        val publicKey = publicKeyBytes()
-        val device = hex(MessageDigest.getInstance("SHA-256").digest(publicKey)).take(16)
+        val device = deviceId
+            ?: hex(MessageDigest.getInstance("SHA-256").digest(publicKeyBytes())).take(16).also { deviceId = it }
         val timestamp = (System.currentTimeMillis() / 1000).toString()
         val nonce = hex(ByteArray(16).also { SecureRandom().nextBytes(it) })
         val bodyHash = hex(MessageDigest.getInstance("SHA-256").digest(body))
@@ -60,6 +65,13 @@ object DeviceKey {
     }
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+}
+
+/** Replaces a file in one step, so being stopped halfway leaves the old content instead of half of the new. */
+internal fun replaceFile(file: File, bytes: ByteArray) {
+    val next = File(file.path + ".new")
+    next.writeBytes(bytes)
+    if (!next.renameTo(file)) throw IOException("${file.name} couldn't be replaced")
 }
 
 /** Keeps the chat history encrypted on disk, with its key held in the secure hardware. */
@@ -81,7 +93,7 @@ class EncryptedFile(context: Context, name: String) {
     fun write(text: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        file.writeBytes(cipher.iv + cipher.doFinal(text.toByteArray()))
+        replaceFile(file, cipher.iv + cipher.doFinal(text.toByteArray()))
     }
 
     fun delete() {

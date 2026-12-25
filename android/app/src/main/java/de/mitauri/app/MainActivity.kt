@@ -95,11 +95,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
     private val askPermissions =
@@ -117,6 +113,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        photoCaption = savedInstanceState?.getString("photoCaption").orEmpty()
         enableEdgeToEdge()
         // Keeps your chats out of the recent apps preview. Screenshots you take still work.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) setRecentsScreenshotEnabled(false)
@@ -182,6 +179,14 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         isVisible = true
         refresh++
+        // After a long time offline, the next try by itself can be minutes away.
+        if (Mitauri.status == Status.DISCONNECTED) Mitauri.connectIfNeeded()
+    }
+
+    /** The photo picker can outlast this screen, and the words typed for the photo shouldn't be lost with it. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("photoCaption", photoCaption)
     }
 
     override fun onPause() {
@@ -193,9 +198,11 @@ class MainActivity : FragmentActivity() {
     /** Re-encoding keeps the photo small and removes its metadata, including where it was taken. */
     private fun sendPhoto(uri: Uri, text: String) {
         Mitauri.photoStarted(text)
-        lifecycleScope.launch(Dispatchers.IO) {
+        val resolver = applicationContext.contentResolver
+        // Not tied to this screen: turning the phone would otherwise lose the reply and leave the chat waiting.
+        Thread {
             val reply = try {
-                val source = ImageDecoder.createSource(contentResolver, uri)
+                val source = ImageDecoder.createSource(resolver, uri)
                 val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                     val longest = maxOf(info.size.width, info.size.height)
                     if (longest > MAX_PHOTO_PIXELS) {
@@ -209,8 +216,8 @@ class MainActivity : FragmentActivity() {
             } catch (_: Exception) {
                 "The photo couldn't be sent."
             }
-            withContext(Dispatchers.Main) { Mitauri.photoAnswered(reply) }
-        }
+            runOnUiThread { Mitauri.photoAnswered(reply) }
+        }.start()
     }
 
     private fun startVoice() {
